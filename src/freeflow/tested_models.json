@@ -1,0 +1,8 @@
+{
+  "about": "Models that passed the FreeFlow benchmark (item 395). freeflow models marks them 'tested with FreeFlow'. Add an id only after it passes the benchmark.",
+  "updated": "2026-12-15",
+  "models": {
+    "openrouter": [],
+    "vercel": []
+  }
+}

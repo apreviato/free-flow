@@ -1,7 +1,7 @@
-//! Freefall client for Linux.
+//! FreeFlow client for Linux.
 //!
 //! The session, protocol, safety and privacy rules come from
-//! `freefall-client-core`. This crate adds the Linux backends:
+//! `freeflow-client-core`. This crate adds the Linux backends:
 //!
 //! - X11 ([`x11`]): full screen from the root window (the default); Private
 //!   mode pastes only the bound process's own window pixmaps (Composite,
@@ -29,7 +29,9 @@
 
 pub mod atspi;
 pub mod ax;
+pub mod confirm;
 pub mod display;
+pub mod focus;
 pub mod input;
 pub mod keysyms;
 pub mod monitor;
@@ -48,17 +50,19 @@ pub mod pw;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
-use freefall_client_core::backend::Backends;
-use freefall_client_core::fakes;
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
-use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
-use freefall_client_core::session::UserMonitor;
+use freeflow_client_core::backend::Backends;
+use freeflow_client_core::fakes;
+use freeflow_client_core::privacy::TargetBinding;
+use freeflow_client_core::protocol::Mode;
+use freeflow_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+#[cfg(target_os = "linux")]
+use freeflow_client_core::session::FocusReport;
+use freeflow_client_core::session::{FocusReader, UserMonitor};
 
 use crate::monitor::ChannelMonitor;
 
 pub const CLIENT_NAME: &str = concat!(
-    "freefall-linux/",
+    "freeflow-linux/",
     env!("CARGO_PKG_VERSION_MAJOR"),
     ".",
     env!("CARGO_PKG_VERSION_MINOR")
@@ -71,7 +75,7 @@ pub fn disclosure(a: &Args) -> String {
         None => "your full screen (display 1)".into(),
     };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "FreeFlow is sharing {what} with the brain at {} until this run ends. \
          Press Esc twice to stop everything (on Wayland: the stop shortcut you confirm).",
         a.brain
     )
@@ -86,6 +90,8 @@ pub struct Real {
     /// Why no monitor started; folded into the "needs a way to stop" refusal
     /// so a portal error (for example "An app id is required") is visible.
     pub monitor_error: Option<String>,
+    /// A see-through window can lie over the whole screen.
+    pub draws: bool,
 }
 
 /// Acting modes need a way for the user to stop the agent.
@@ -118,8 +124,37 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // Unused without --private (full screen binds nothing).
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
+        confirm: Some(confirm::confirmer(focused_window)),
+        focus: focus_reader(a.mode, real.target),
+        draws: real.draws,
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
+}
+
+/// Reads the focused element over AT-SPI, only for a run that acts: a dry run
+/// never connects, so it never switches accessibility on.
+fn focus_reader(mode: Mode, target: Option<TargetBinding>) -> Option<FocusReader> {
+    #[cfg(target_os = "linux")]
+    if !mode.posts_nothing() {
+        return Some(Box::new(move || {
+            let mut source = atspi_dbus::DbusSource::connect().ok();
+            Box::new(move || FocusReport {
+                focus: source.as_mut().and_then(|s| focus::read(s, target)),
+                pointer: None,
+            })
+        }));
+    }
+    let _ = (mode, target);
+    None
+}
+
+/// The window with the keyboard focus on X11; None where nothing tells.
+pub fn focused_window() -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    if display::detect(&|k| std::env::var(k).ok()) == display::DisplayServer::X11 {
+        return x11::X11::connect().ok()?.focused();
+    }
+    None
 }
 
 /// The core's `UserMonitor`: the session polls it between brain messages and
@@ -144,8 +179,10 @@ pub fn main() -> i32 {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
     } else {
-        eprintln!("{}", disclosure(&a));
-        run_real(&a, print)
+        runner::consent(&a, runner::ask_terminal).and_then(|()| {
+            eprintln!("{}", disclosure(&a));
+            run_real(&a, print)
+        })
     };
     runner::exit_code(result)
 }
@@ -166,9 +203,9 @@ pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> 
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use freefall_client_core::backend::{Accessibility, AxAction, Input};
-    use freefall_client_core::privacy::{AxNode, ProcessProbe};
-    use freefall_client_core::protocol::AxElement;
+    use freeflow_client_core::backend::{Accessibility, AxAction, Input};
+    use freeflow_client_core::privacy::{AxNode, ProcessProbe};
+    use freeflow_client_core::protocol::AxElement;
 
     use crate::display::{self, DisplayServer};
     use crate::proc::ProcProbe;
@@ -214,6 +251,7 @@ mod linux {
                     }
                     _ => None,
                 };
+                let draws = x.composited();
                 let capture = x11::X11Capture::new(x, target)?;
                 let input: Box<dyn Input> = if mode == Mode::Drive {
                     Box::new(x11::XTestInput::new(x11::X11::connect()?)?)
@@ -230,10 +268,12 @@ mod linux {
                         ax: ax_backend(atspi),
                         input,
                         probe: Box::new(ProcProbe),
+                        apps: None,
                     },
                     target,
                     monitor,
                     monitor_error,
+                    draws,
                 })
             }
             DisplayServer::Wayland => {
@@ -261,10 +301,13 @@ mod linux {
                         ax: ax_backend(atspi),
                         input,
                         probe: Box::new(ProcProbe),
+                        apps: None,
                     },
                     target,
                     monitor,
                     monitor_error,
+                    // Wayland places no window for an app.
+                    draws: false,
                 })
             }
         }
@@ -303,11 +346,11 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall_client_core::protocol::platform_of;
+    use freeflow_client_core::protocol::platform_of;
 
     #[test]
     fn client_name_reports_the_package_release() {
-        let release = CLIENT_NAME.strip_prefix("freefall-linux/").unwrap();
+        let release = CLIENT_NAME.strip_prefix("freeflow-linux/").unwrap();
         assert!(release.split('.').eq(env!("CARGO_PKG_VERSION").split('.').take(2)));
     }
 
@@ -346,15 +389,15 @@ mod tests {
 
     #[test]
     fn a_dry_run_without_a_stop_monitor_keeps_running() {
-        use freefall_client_core::safety::Decision;
-        use freefall_client_core::transport::{Transport, mem_pair};
-        use freefall_client_core::{Client, ClientConfig};
+        use freeflow_client_core::safety::Decision;
+        use freeflow_client_core::transport::{Transport, mem_pair};
+        use freeflow_client_core::{Client, ClientConfig};
         use std::time::Duration;
 
         // Wayland without GlobalShortcuts, or a cancelled bind dialog: no monitor.
         for mode in [Mode::DryRun, Mode::Guide] {
             let (client_end, mut brain) = mem_pair();
-            let created = r#"{"type":"session.created","id":"e","session":"s_1","ts":1.0,"data":{"session":"s_1","brain":"freefall/0.2"}}"#;
+            let created = r#"{"type":"session.created","id":"e","session":"s_1","ts":1.0,"data":{"session":"s_1","brain":"freeflow/0.2"}}"#;
             brain.send_text(created.into()).unwrap();
             let mut cfg = ClientConfig::new(CLIENT_NAME);
             cfg.mode = mode;

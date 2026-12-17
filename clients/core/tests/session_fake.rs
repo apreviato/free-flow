@@ -3,15 +3,17 @@
 
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{AxAction, Input};
-use freefall_client_core::fakes::{self, FakeHandles};
-use freefall_client_core::media;
-use freefall_client_core::plan::PlannedEvent;
-use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
-use freefall_client_core::protocol::*;
-use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
-use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
-use freefall_client_core::{Client, ClientConfig};
+use freeflow_client_core::backend::{AxAction, Input};
+use freeflow_client_core::fakes::{self, FakeHandles};
+use freeflow_client_core::media;
+use freeflow_client_core::plan::PlannedEvent;
+use freeflow_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
+use freeflow_client_core::protocol::mark::{Mark, Shape};
+use freeflow_client_core::protocol::*;
+use freeflow_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
+use freeflow_client_core::session::FocusReport;
+use freeflow_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+use freeflow_client_core::{Client, ClientConfig};
 use serde_json::{Value, json};
 
 const APP: TargetBinding = TargetBinding {
@@ -54,7 +56,7 @@ impl Brain {
 fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
     let (backends, handles) = fakes::backends(private.then_some(APP));
-    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    let mut cfg = ClientConfig::new("freeflow-test/0.1");
     cfg.mode = mode;
     if private {
         cfg.scope = CaptureScope::Private {
@@ -64,9 +66,10 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
         };
     }
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "freeflow/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
     c.start(Duration::from_secs(1)).unwrap();
+    assert_eq!(*handles.max_edge.borrow(), 1280, "a brain that names no size");
     let create = brain.expect("session.create");
     assert_eq!(create["mode"], json!(mode.as_str()));
     (c, brain, handles)
@@ -112,6 +115,39 @@ fn frames_say_they_were_captured_after_the_inputs_before_them() {
     let ts = brain.expect("media")["ts"].as_f64().unwrap();
     let captured = brain.expect("media.frame.meta")["captured"].as_f64().unwrap();
     assert!(at < captured && captured <= ts, "{at} < {captured} <= {ts}");
+}
+
+#[test]
+fn frames_have_the_size_the_brain_asks_for() {
+    for (asked, used) in [(768, 768), (10, 256), (100_000, 3840)] {
+        let (client_end, brain_end) = mem_pair();
+        let (backends, handles) = fakes::backends(None);
+        let mut brain = Brain(brain_end);
+        brain.say(
+            "session.created",
+            json!({"session": "s_1", "brain": "freeflow/0.2", "max_edge": asked}),
+        );
+        let mut c = Client::new(ClientConfig::new("freeflow-test/0.1"), client_end, backends);
+        c.start(Duration::from_secs(1)).unwrap();
+        assert_eq!(*handles.max_edge.borrow(), used);
+    }
+}
+
+#[test]
+fn a_slow_models_answer_still_finds_the_frame_it_was_about() {
+    // Minutes of one frame a second while a local model reads the first.
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    for _ in 0..300 {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect(ev::FRAME_META);
+    }
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "press win", "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    assert_eq!(r[0]["ok"], true, "{r:?}");
 }
 
 #[test]
@@ -175,7 +211,7 @@ fn full_screen_dry_run_plans_and_posts_nothing() {
     assert_eq!(r[0]["observed"]["via"], json!("dry-run"));
     assert_eq!(
         r[0]["observed"]["planned"],
-        json!(["mouse_move 640.5 360.5", "mouse_down left", "mouse_up left"])
+        json!(["mouse_move 640.5 360.5", "sleep 15", "mouse_down left", "mouse_up left"])
     );
     assert_eq!(r[1]["observed"]["planned"], json!(["unicode 5 chars"]));
     assert_eq!(r[2]["observed"]["via"], json!("noop"));
@@ -333,6 +369,74 @@ fn private_capture_stops_for_good_when_the_pid_is_reused() {
     assert!(c.log.iter().any(|l| l.contains("pid was reused")));
 }
 
+/// A run of the desktop app, which shows the drawings.
+fn drawing(platform: &str, mode: Mode) -> (Client<MemTransport>, Brain, FakeHandles) {
+    let (mut c, mut brain, h) = session(mode, false);
+    c.cfg.draws = true;
+    c.cfg.drive_consent = true;
+    c.cfg.platform = Some(platform.into());
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    assert!(matches!(c.marks.drain(..).next().unwrap().shape, Shape::Screen { .. }));
+    (c, brain, h)
+}
+
+#[test]
+fn drawings_go_to_the_screen_and_one_escape_takes_them_away() {
+    let (mut c, mut brain, h) = drawing("windows", Mode::DryRun);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "box 10 10 40 20 \"Here\"", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c2", "line": "box 10 10", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c3", "line": "click 30 20", "frame_seq": 1, "mode": "dry-run"},
+        ]),
+    );
+    assert_eq!(r[0]["observed"], json!({"via": "overlay"}));
+    assert_eq!(r[1]["ok"], json!(false));
+    let marks = std::mem::take(&mut c.marks);
+    assert_eq!(marks.len(), 2, "{marks:?}");
+    assert_eq!(marks[0].text, "Here");
+    assert!(matches!(marks[1].shape, Shape::Click { .. }), "where it would click");
+    assert!(h.posted.borrow().is_empty());
+
+    let escape = UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t: 1.0,
+    };
+    let mut keys = vec![vec![], vec![escape]];
+    c.set_user_monitor(Box::new(move || keys.pop().unwrap_or_default()));
+    c.poll_user().unwrap();
+    assert_eq!(brain.expect("draw.event"), json!({"kind": "cleared", "by": "user"}));
+    assert_eq!(c.marks, [Mark::from(Shape::Clear)]);
+    assert!(!c.stopped());
+}
+
+#[test]
+fn a_live_click_is_marked_only_where_the_model_does_not_see_it() {
+    for (platform, marked) in [("windows", 1), ("linux", 0)] {
+        let (mut c, mut brain, h) = drawing(platform, Mode::Drive);
+        let click = json!([{"cmd_id": "c1", "line": "click 30 20", "frame_seq": 1, "mode": "drive"}]);
+        assert_eq!(command(&mut brain, &mut c, click)[0]["ok"], json!(true));
+        assert!(!h.posted.borrow().is_empty());
+        assert_eq!(c.marks.len(), marked, "{platform}");
+    }
+}
+
+#[test]
+fn a_client_nobody_draws_for_acknowledges_drawings() {
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "circle 10 10 5", "mode": "dry-run"}]),
+    );
+    assert_eq!(r[0]["observed"], json!({"via": "noop"}));
+    assert!(c.marks.is_empty());
+}
+
 #[test]
 fn escape_twice_nacks_and_stops_every_later_command() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
@@ -392,8 +496,8 @@ fn guide_mode_refuses_every_acting_command_and_posts_nothing() {
 
 #[test]
 fn windows_private_session_announces_the_selected_display_before_the_first_frame() {
-    use freefall_client_core::backend::{Capture, Frame};
-    use freefall_client_core::privacy::{CapturePlan, WindowInfo};
+    use freeflow_client_core::backend::{Capture, Frame};
+    use freeflow_client_core::privacy::{CapturePlan, WindowInfo};
 
     struct Screens(fakes::FakeCapture);
 
@@ -434,7 +538,7 @@ fn windows_private_session_announces_the_selected_display_before_the_first_frame
         owner: Some(APP),
         ..Default::default()
     }));
-    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    let mut cfg = ClientConfig::new("freeflow-windows/0.1");
     cfg.scope = CaptureScope::Private {
         display: 7,
         binding: APP,
@@ -465,8 +569,8 @@ fn each_capture_cycle_reads_the_live_display_layout() {
     // layout before it reads bounds, so the frame's region follows the
     // monitor instead of the startup coordinates (Private mode found no
     // target window there before).
-    use freefall_client_core::backend::{Capture, Frame};
-    use freefall_client_core::privacy::{CapturePlan, WindowInfo};
+    use freeflow_client_core::backend::{Capture, Frame};
+    use freeflow_client_core::privacy::{CapturePlan, WindowInfo};
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -518,7 +622,7 @@ fn each_capture_cycle_reads_the_live_display_layout() {
         os: os.clone(),
         live: [0.0, 0.0],
     });
-    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    let mut cfg = ClientConfig::new("freeflow-windows/0.1");
     cfg.scope = CaptureScope::Private {
         display: 1,
         binding: APP,
@@ -551,9 +655,9 @@ fn each_capture_cycle_reads_the_live_display_layout() {
 fn session_create_carries_the_platform() {
     let (client_end, brain_end) = mem_pair();
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "freeflow/0.2"}));
     let mut c = Client::new(
-        ClientConfig::new("freefall-windows/0.1"),
+        ClientConfig::new("freeflow-windows/0.1"),
         client_end,
         fakes::backends(None).0,
     );
@@ -562,9 +666,9 @@ fn session_create_carries_the_platform() {
     let (_, mut brain2) = {
         let (client_end, brain_end) = mem_pair();
         let mut b = Brain(brain_end);
-        b.say("session.created", json!({"session": "s_2", "brain": "freefall/0.2"}));
+        b.say("session.created", json!({"session": "s_2", "brain": "freeflow/0.2"}));
         let mut c = Client::new(
-            ClientConfig::new("freefall-test/0.1"),
+            ClientConfig::new("freeflow-test/0.1"),
             client_end,
             fakes::backends(None).0,
         );
@@ -581,11 +685,11 @@ fn session_create_carries_the_platform() {
 fn drive_session() -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
     let (backends, handles) = fakes::backends(None);
-    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    let mut cfg = ClientConfig::new("freeflow-test/0.1");
     cfg.mode = Mode::Drive;
     cfg.drive_consent = true;
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "freeflow/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
     c.start(Duration::from_secs(1)).unwrap();
     brain.expect("session.create");
@@ -616,6 +720,111 @@ fn esc(t: f64) -> UserEvent {
         tag: 0,
         t,
     }
+}
+
+fn confirm_request(brain: &mut Brain, id: &str) {
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": id, "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
+    );
+}
+
+#[test]
+fn a_confirmation_waits_for_the_user_without_blocking_the_session() {
+    let (mut c, mut brain, _) = drive_session();
+    let (answer, rx) = std::sync::mpsc::channel();
+    let mut rx = Some(rx);
+    c.set_confirmer(Box::new(move |summary| {
+        assert_eq!(summary, "press return (send)");
+        rx.take().expect("one question at a time")
+    }));
+    let tick = Duration::from_millis(5);
+    confirm_request(&mut brain, "k1");
+    c.pump(tick).unwrap();
+    assert!(c.capture_once().unwrap(), "frames keep going while the dialog is open");
+    while !brain.idle() {}
+    // A second question while one is open is refused, not stacked.
+    confirm_request(&mut brain, "k2");
+    c.pump(tick).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k2", "approved": false})
+    );
+    // The yes is held until the user's hand is off the mouse.
+    answer.send(true).unwrap();
+    let start = std::time::Instant::now();
+    while brain.idle() {
+        assert!(start.elapsed() < Duration::from_secs(5), "the answer never came");
+        c.pump(tick).unwrap();
+    }
+    assert!(start.elapsed() >= Duration::from_millis(350));
+    assert!(c.log.iter().any(|l| l == "answer: yes"), "{:?}", c.log);
+}
+
+#[test]
+fn a_closed_dialog_and_a_stop_say_no() {
+    for stop in [false, true] {
+        let (mut c, mut brain, _) = drive_session();
+        let (answer, rx) = std::sync::mpsc::channel::<bool>();
+        let mut rx = Some(rx);
+        c.set_confirmer(Box::new(move |_| rx.take().unwrap()));
+        confirm_request(&mut brain, "k1");
+        c.pump(Duration::from_millis(5)).unwrap();
+        if stop {
+            c.on_user_event(esc(1.0)).unwrap();
+            c.on_user_event(esc(1.3)).unwrap();
+            while !brain.idle() {}
+            let _ = answer.send(true); // too late
+        } else {
+            drop(answer);
+        }
+        c.pump(Duration::from_millis(5)).unwrap();
+        assert_eq!(
+            brain.expect("confirm.reply"),
+            json!({"confirm_id": "k1", "approved": false})
+        );
+    }
+}
+
+#[test]
+fn the_focus_report_names_the_command_it_was_read_after() {
+    let (mut c, mut brain, _) = drive_session();
+    c.set_focus_reader(Box::new(|| {
+        Box::new(|| FocusReport {
+            focus: Some(AxFocus {
+                role: "field".into(),
+                title: "Name".into(),
+                context: None,
+                after_cmd: None,
+            }),
+            pointer: Some(Point { x: 3.0, y: 4.0 }),
+        })
+    }));
+    let r = command(&mut brain, &mut c, json!([cmd("c_000000000007", "click 640 360")]));
+    assert_eq!(r[0]["ok"], json!(true));
+    // Every report that counts names the command it was read after.
+    let mut states = Vec::new();
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(25));
+        c.pump(Duration::from_millis(1)).unwrap();
+    }
+    while let Ok(Some(Incoming::Text(t))) = brain.0.recv(Duration::from_millis(1)) {
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["type"], json!("client.state"));
+        states.push(v["data"].clone());
+    }
+    assert!(
+        (2..=4).contains(&states.len()),
+        "about one every 400 ms: {}",
+        states.len()
+    );
+    let state = states.last().unwrap();
+    assert_eq!(
+        state["ax_focus"],
+        json!({"role": "field", "title": "Name", "after_cmd": "c_000000000007"})
+    );
+    assert_eq!(state["drive_consent"], json!(true));
+    assert_eq!(state["pointer"], json!({"x": 3.0, "y": 4.0}));
 }
 
 #[test]
@@ -741,11 +950,11 @@ fn escape_twice_mid_batch_stops_before_the_next_command_in_any_mode() {
         [true, false, false]
     );
     assert!(c.stopped());
-    assert_eq!(h.posted.borrow().len(), 3, "only c1's move, down and up");
+    assert_eq!(h.posted.borrow().len(), 4, "only c1's move, pause, down and up");
     // Every later batch is refused.
     let r = command(&mut brain, &mut c, json!([bg("c4", 40)]));
     assert_eq!(r[0]["error"], json!("bad_command: stopped by the user"));
-    assert_eq!(h.posted.borrow().len(), 3);
+    assert_eq!(h.posted.borrow().len(), 4);
 }
 
 #[test]
@@ -778,7 +987,7 @@ fn background_mode_never_takes_over_but_esc_twice_still_stops() {
         r.iter().all(|r| r["ok"] == json!(true)),
         "the user keeps working elsewhere: {r:?}"
     );
-    assert_eq!(h.posted.borrow().len(), 6);
+    assert_eq!(h.posted.borrow().len(), 8);
     c.set_user_monitor(monitor(vec![vec![esc(2.0), esc(2.2)]]));
     assert_eq!(c.poll_user().unwrap(), Decision::KillAll);
     assert!(c.stopped());
@@ -946,7 +1155,7 @@ fn off_target_session(client: &str, mode: Mode, error: &'static str) -> (Client<
         name: "FixtureApp".into(),
     };
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "freeflow/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
     c.start(T).unwrap();
     brain.expect("session.create");
@@ -957,7 +1166,7 @@ fn off_target_session(client: &str, mode: Mode, error: &'static str) -> (Client<
 
 #[test]
 fn background_off_target_window_refusals_get_distinct_local_hints() {
-    let (mut c, mut brain, h) = off_target_session("freefall-windows/0.1", Mode::Background, "off_target_window");
+    let (mut c, mut brain, h) = off_target_session("freeflow-windows/0.1", Mode::Background, "off_target_window");
     let bg = |id: &str, line: &str| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "background"});
     let r = command(
         &mut brain,
@@ -999,9 +1208,9 @@ fn background_off_target_window_refusals_get_distinct_local_hints() {
 
 #[test]
 fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures() {
-    let windows = "freefall-windows/0.1";
+    let windows = "freeflow-windows/0.1";
     for (client, mode, error) in [
-        ("freefall-linux/0.1", Mode::Background, "off_target_window"),
+        ("freeflow-linux/0.1", Mode::Background, "off_target_window"),
         (windows, Mode::Drive, "off_target_window"),
         (
             windows,
@@ -1041,4 +1250,135 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+struct FakeApps(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+
+impl freeflow_client_core::apps::Apps for FakeApps {
+    fn list(&mut self) -> Vec<freeflow_client_core::apps::App> {
+        [
+            ("Blocco note", "Microsoft.WindowsNotepad_x!App"),
+            ("Paint", "Microsoft.Paint_x!App"),
+        ]
+        .map(|(name, id)| freeflow_client_core::apps::App {
+            name: name.into(),
+            id: id.into(),
+        })
+        .to_vec()
+    }
+    fn open(&mut self, id: &str) -> Result<(), String> {
+        self.0.borrow_mut().push(id.into());
+        Ok(())
+    }
+}
+
+fn with_apps(
+    private: bool,
+) -> (
+    Client<MemTransport>,
+    Brain,
+    std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    Value,
+) {
+    let (client_end, brain_end) = mem_pair();
+    let (mut backends, _) = fakes::backends(private.then_some(APP));
+    let opened = std::rc::Rc::default();
+    backends.apps = Some(Box::new(FakeApps(std::rc::Rc::clone(&opened))));
+    let mut cfg = ClientConfig::new("freeflow-test/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    if private {
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
+    }
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freeflow/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    (c, brain, opened, create)
+}
+
+#[test]
+fn open_finds_the_app_a_name_means_and_names_the_closest_ones_otherwise() {
+    let open =
+        |name: &str| json!([{"cmd_id": "c1", "line": format!("open \"{name}\""), "frame_seq": 1, "mode": "drive"}]);
+    let (mut c, mut brain, opened, create) = with_apps(false);
+    assert_eq!(create["apps"], json!(["Blocco note", "Paint"]));
+    assert!(create["capabilities"].as_array().unwrap().contains(&json!("open")));
+    let r = command(&mut brain, &mut c, open("bloco note"));
+    assert_eq!(r[0]["observed"], json!({"via": "shell", "opened_app": "Blocco note"}));
+    let r = command(&mut brain, &mut c, open("Bloco de notas"));
+    assert_eq!(r[0]["error"], json!("open_not_found: Blocco note, Paint"));
+    command(&mut brain, &mut c, open("https://example.com"));
+    let r = command(&mut brain, &mut c, open("file:///c:/x.exe"));
+    assert_eq!(r[0]["ok"], json!(false));
+    assert_eq!(
+        *opened.borrow(),
+        ["Microsoft.WindowsNotepad_x!App", "https://example.com"]
+    );
+}
+
+#[test]
+fn private_mode_tells_nothing_about_the_other_apps() {
+    let (_c, _brain, _, create) = with_apps(true);
+    assert_eq!(create.get("apps"), None);
+    assert!(!create["capabilities"].as_array().unwrap().contains(&json!("open")));
+}
+
+#[test]
+fn full_screen_drive_clicks_the_listed_control_for_real() {
+    let (client_end, brain_end) = mem_pair();
+    let (mut backends, h) = fakes::backends(None);
+    let tree = std::rc::Rc::new(std::cell::RefCell::new(vec![
+        button("Salva", [100, 100, 80, 30], true),
+        AxNode {
+            secure: true,
+            ..button("Password", [100, 200, 80, 30], true)
+        },
+    ]));
+    backends.ax = Box::new(fakes::FakeAccessibility {
+        tree: std::rc::Rc::clone(&tree),
+        front: Some(APP),
+        ..Default::default()
+    });
+    let mut cfg = ClientConfig::new("freeflow-test/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freeflow/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    assert!(
+        create["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ax.elements"))
+    );
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let table = brain.expect("ax.elements");
+    assert_eq!(table["elements"].as_array().unwrap().len(), 1, "never a password field");
+
+    let line = |line: &str| json!([{"cmd_id": "c1", "line": line, "frame_seq": 1, "mode": "drive", "element": {"table": "t1", "n": 1}}]);
+    let r = command(&mut brain, &mut c, line("press #1"));
+    assert_eq!(r[0]["observed"]["element"]["title"], json!("Salva"));
+    let posted: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
+    assert!(posted[0].starts_with("mouse_move 140"), "{posted:?}");
+    assert_eq!(posted[1..], ["sleep 15", "mouse_down left", "mouse_up left"]);
+    let r = command(&mut brain, &mut c, line("type #1 \"ciao\""));
+    assert_eq!(r[0]["ok"], json!(true));
+    assert_eq!(h.posted.borrow().last().unwrap().1.to_string(), "unicode 4 chars");
+
+    // It went away or moved: no click at where it was.
+    tree.borrow_mut()[0].rect = [300, 100, 80, 30];
+    let before = h.posted.borrow().len();
+    let r = command(&mut brain, &mut c, line("press #1"));
+    assert_eq!(r[0]["error"], json!("stale_target"));
+    assert_eq!(h.posted.borrow().len(), before);
 }

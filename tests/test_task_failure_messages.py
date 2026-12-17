@@ -7,9 +7,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from freefall.brain import RunResult
-from freefall.config import Config
-from freefall.server.session import Session, failure_message
+from freeflow.brain import RunResult
+from freeflow.config import Config
+from freeflow.server.session import Session, failure_message
 
 
 def finish(result=None, raises=None, monkeypatch=None):
@@ -25,7 +25,9 @@ def finish(result=None, raises=None, monkeypatch=None):
             return result
 
         try:
-            await session.plan(SimpleNamespace(run=fake_run, cfg=SimpleNamespace(guide=False), said=[]), task)
+            await session.plan(
+                SimpleNamespace(run=fake_run, cfg=SimpleNamespace(guide=False), said=[], dictated=None), task
+            )
             errors = [c.kwargs for c in session.emit.await_args_list if c.args == ("error",)]
             return errors, session.tasks.notes(task.id), session.describe(session.tasks.get(task.id))["state"]
         finally:
@@ -50,9 +52,9 @@ def test_model_error_reaches_the_user_history_and_log(monkeypatch, capsys):
 @pytest.mark.parametrize(
     "result, message",
     [
-        (RunResult("max_turns", turns=6), "Stopped after 6 turns without finishing"),
-        (RunResult("timeout"), "Task exceeded its time limit"),
-        (RunResult("max_turns", turns=1), "Stopped after 1 turn without finishing"),
+        (RunResult("max_turns", turns=6), "Stopped after 6 steps, before it was finished. Settings can allow more"),
+        (RunResult("timeout"), "The task took longer than the time limit. Settings can allow more"),
+        (RunResult("max_turns", turns=1), "Stopped after 1 step, before it was finished. Settings can allow more"),
         (
             RunResult("stuck", error="the same actions ran 3 turns in a row without finishing: click 746 519"),
             "Stopped: the same actions kept repeating without progress",
@@ -114,7 +116,7 @@ def test_model_failure_names_the_model_not_verification(capsys):
     result.failed_model = "openai:gpt-6-luna"
     errors, notes, state = finish(result)
     message = (
-        "Model call failed (openai:gpt-6-luna): HTTP 429 from api.openai.com: Rate limit reached (rate_limit_exceeded)"
+        "The model did not work (openai:gpt-6-luna): HTTP 429 from api.openai.com: Rate limit reached (rate_limit_exceeded)"
     )
     assert errors == [{"code": "error", "message": message}]
     assert notes == [message] and state == "stopped"
@@ -138,5 +140,5 @@ def test_stuck_never_repeats_typed_text(line, capsys):
 
 def test_timeout_is_logged(capsys):
     errors, notes, _ = finish(raises=TimeoutError())
-    assert errors == [{"code": "timeout", "message": "Task exceeded its time limit"}]
-    assert "timeout: Task exceeded its time limit" in capsys.readouterr().err
+    assert errors == [{"code": "timeout", "message": "The task took longer than the time limit. Settings can allow more"}]
+    assert "timeout: The task took longer than the time limit. Settings can allow more" in capsys.readouterr().err

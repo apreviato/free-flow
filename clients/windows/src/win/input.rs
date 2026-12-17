@@ -8,10 +8,10 @@
 
 use std::time::Duration;
 
-use freefall_client_core::backend::Input;
-use freefall_client_core::plan::{Held, PlannedEvent};
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
+use freeflow_client_core::backend::Input;
+use freeflow_client_core::plan::{Held, PlannedEvent};
+use freeflow_client_core::privacy::TargetBinding;
+use freeflow_client_core::protocol::Mode;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -214,34 +214,29 @@ impl WinInput {
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
             &keys::held_vks(&self.held),
         )?;
+        let mut cursor = POINT::default();
+        // SAFETY: plain reads; results are checked before use.
+        let front = unsafe {
+            let _ = GetCursorPos(&mut cursor);
+            GetForegroundWindow()
+        };
+        let cursor = (cursor.x as f64, cursor.y as f64);
+        let under = |x: f64, y: f64| {
+            let at = POINT {
+                x: x.floor() as i32,
+                y: y.floor() as i32,
+            };
+            // SAFETY: a plain query; the callers check the window.
+            unsafe { WindowFromPoint(at) }
+        };
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent.
-            let mut cursor = POINT::default();
-            // SAFETY: plain reads; results are checked before use.
-            let (cursor, front) = unsafe {
-                let _ = GetCursorPos(&mut cursor);
-                (cursor, GetForegroundWindow())
-            };
-            let on_target = |x: f64, y: f64| {
-                // SAFETY: a plain query; the window is checked against the target.
-                owned_by(
-                    unsafe {
-                        WindowFromPoint(POINT {
-                            x: x.floor() as i32,
-                            y: y.floor() as i32,
-                        })
-                    },
-                    target,
-                )
-            };
-            keys::require_on_target(
-                events,
-                (cursor.x as f64, cursor.y as f64),
-                &on_target,
-                owned_by(front, target),
-            )?;
+            let on_target = |x: f64, y: f64| owned_by(under(x, y), target);
+            keys::require_on_target(events, cursor, &on_target, owned_by(front, target))?;
         }
+        let reaches = |h: HWND| h.0.is_null() || probe::takes_input(probe::pid_of(h));
+        keys::require_reachable(events, cursor, &|x, y| reaches(under(x, y)), reaches(front))?;
         let (screen, layout) = screen_and_layout();
         // Checked again before each typed character after the first (#939
         // review): Esc, a takeover, a held modifier or another window in

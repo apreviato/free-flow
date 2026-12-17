@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from websockets.exceptions import ConnectionClosedOK
 
-from freefall.config import Config
-from freefall.server.session import Session
+from freeflow.config import Config
+from freeflow.server.session import Session
 
 
 def test_closing_a_disconnected_session_releases_resources_without_sending():
@@ -18,13 +18,13 @@ def test_closing_a_disconnected_session_releases_resources_without_sending():
         )
         session.live = live
         session.capture = SimpleNamespace(stop=Mock())
-        session.telemetry = SimpleNamespace(close=Mock())
+        session.runlog = SimpleNamespace(close=Mock())
 
         await session.close()
 
         live.close.assert_awaited_once()
         session.capture.stop.assert_called_once()
-        session.telemetry.close.assert_called_once()
+        session.runlog.close.assert_called_once()
         socket.send.assert_not_awaited()
 
     asyncio.run(run())
@@ -38,12 +38,12 @@ def test_cleanup_finishes_even_when_the_backend_close_fails():
             cancel_tools=Mock(),
         )
         session.capture = SimpleNamespace(stop=Mock())
-        session.telemetry = SimpleNamespace(close=Mock())
+        session.runlog = SimpleNamespace(close=Mock())
 
         with pytest.raises(RuntimeError, match="close failed"):
             await session.close()
 
         session.capture.stop.assert_called_once()
-        session.telemetry.close.assert_called_once()
+        session.runlog.close.assert_called_once()
 
     asyncio.run(run())

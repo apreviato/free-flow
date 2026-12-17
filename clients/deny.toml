@@ -11,14 +11,19 @@ yanked = "deny"
 unmaintained = "all"
 # Each ignore names one advisory and why; any other advisory fails the gate.
 ignore = [
-  # The Linux client (AT-SPI and portals over D-Bus) pins zbus =5.13.2, which
+  # The Linux client (AT-SPI and portals over D-Bus) pins zbus =5.19.0, which
   # still depends on these crates. zbus 6 folds them into zbus itself, so the
   # notices say "no longer maintained as a standalone crate"; none is a
   # vulnerability (z-galaxy/zbus issue 2043). Plan: move the Linux client to
   # zbus 6, then delete these three lines.
-  { id = "RUSTSEC-2026-0370", reason = "zvariant: folded into zbus 6; we pin zbus =5.13.2 until the move" },
-  { id = "RUSTSEC-2026-0371", reason = "zbus_names: folded into zbus 6; we pin zbus =5.13.2 until the move" },
-  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: folded into zbus 6; we pin zbus =5.13.2 until the move" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant: folded into zbus 6; we pin zbus =5.19.0 until the move" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names: folded into zbus 6; we pin zbus =5.19.0 until the move" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: folded into zbus 6; we pin zbus =5.19.0 until the move" },
+  # A build-time parser only: atspi-common's macros read that crate's own D-Bus
+  # description files while it compiles. No XML parser is in the app, and
+  # nothing from outside reaches this one. zbus_xml 5 allows no newer one.
+  { id = "RUSTSEC-2026-0194", reason = "quick-xml: only reads atspi-common's own files at build time" },
+  { id = "RUSTSEC-2026-0195", reason = "quick-xml: only reads atspi-common's own files at build time" },
 ]
 
 [licenses]
@@ -29,9 +34,13 @@ allow = [
   "Apache-2.0",
   "Unicode-3.0",
   "Unlicense",
+  "ISC",
+  "Zlib",
   # Independent JPEG Group License, permissive (FSF free); jpeg-encoder, Linux client.
   "IJG",
 ]
+# The app's built-in typefaces: free to bundle, not code.
+exceptions = [{ crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] }]
 # r-efi is offered as MIT OR Apache-2.0 OR LGPL-2.1-or-later; we take MIT or Apache-2.0.
 
 [bans]

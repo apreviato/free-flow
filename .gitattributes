@@ -1,0 +1,7 @@
+# LF everywhere, so the shell scripts and the hashed fixtures are the same on
+# Windows checkouts. The MSI build writes the .cmd launchers with CRLF itself.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.wav binary
+*.icns binary

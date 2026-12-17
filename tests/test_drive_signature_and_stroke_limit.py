@@ -13,13 +13,13 @@ import re
 
 import pytest
 
-from freefall.brain.prompt import DRAW_IN_APP, system_prompt
-from freefall.commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
-from freefall.config import Config
-from freefall.providers.fake import FakeProvider
-from freefall.server.session import Session
-from freefall.types import Frame
-from freefall.decide.fake import FakeDecider
+from freeflow.brain.prompt import DRAW_IN_APP, system_prompt
+from freeflow.commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
+from freeflow.config import Config
+from freeflow.providers.fake import FakeProvider
+from freeflow.server.session import Session
+from freeflow.types import Frame
+from freeflow.decide.fake import FakeDecider
 from test_brain import _live as _brain_live
 from test_brain import _screen_moves_after_each_action
 

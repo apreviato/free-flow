@@ -22,6 +22,8 @@ pub trait Capture {
     /// coordinates (X11) or cannot change (portal snapshots). The session
     /// calls this at the top of every capture cycle.
     fn refresh(&mut self) {}
+    /// The long edge of the frames to come, in pixels (`scale::shrink`).
+    fn set_max_edge(&mut self, _px: u32) {}
     fn displays(&self) -> Vec<DisplayInfo>;
     /// `[x, y, w, h]` of a display in global points.
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
@@ -45,6 +47,24 @@ pub trait Accessibility {
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String>;
+    /// With the full screen shared: the window in front, and only that one,
+    /// with the menus and dialogs of its app that lie over it. None when it is
+    /// FreeFlow's own or cannot be read now.
+    fn front(&mut self, _region: [f64; 4], _frame: [u32; 2]) -> Option<(TargetBinding, Vec<AxNode>)> {
+        None
+    }
+    /// The app of the window front() read last, when that window is still in
+    /// front and `element`, from that read, is still there as it was: a quick
+    /// look at one element. None when that is not sure.
+    fn unmoved(&mut self, _element: &AxElement, _region: [f64; 4], _frame: [u32; 2]) -> Option<TargetBinding> {
+        None
+    }
+    /// The next front() reads the window again, however slow it was.
+    fn forget(&mut self) {}
+    /// Whether front() reads anything here.
+    fn reads_front(&self) -> bool {
+        false
+    }
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
@@ -89,4 +109,6 @@ pub struct Backends {
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    /// Opens apps by name; None where that is left to the keyboard.
+    pub apps: Option<Box<dyn crate::apps::Apps>>,
 }

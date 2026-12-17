@@ -11,12 +11,13 @@ import json
 
 import pytest
 
-from freefall.brain.prompt import DRAW_IN_APP, DRAW_SECTION, system_prompt
-from freefall.cli import _config_from_args, build_parser
-from freefall.config import DEFAULT_MAX_TURNS, DRIVE_MAX_TURNS, Config, ConfigError, load_config
-from freefall.providers.fake import FakeProvider
-from freefall.server.session import Session
-from freefall.types import Frame
+from freeflow.brain.loop import MORE_WAYS
+from freeflow.brain.prompt import DRAW_IN_APP, DRAW_SECTION, system_prompt
+from freeflow.cli import _config_from_args, build_parser
+from freeflow.config import DEFAULT_MAX_TURNS, DRIVE_MAX_TURNS, LOCAL_DRIVE_MAX_TURNS, Config, ConfigError, load_config
+from freeflow.providers.fake import FakeProvider
+from freeflow.server.session import Session
+from freeflow.types import Frame
 from test_brain import _clicks, _live, _screen_moves_after_each_action
 
 # ---------------------------------------------------------------- the prompt
@@ -67,9 +68,10 @@ def test_a_drawing_path_in_the_prompt_parses_and_runs_as_a_drag():
 
 
 def test_drive_gets_ten_turns_and_other_modes_keep_six():
-    cfg = Config()
+    cfg = Config(provider="openai:gpt-6")
     assert (DEFAULT_MAX_TURNS, DRIVE_MAX_TURNS) == (6, 10)
     assert cfg.turns_for("drive") == 10
+    assert Config(provider="llamacpp:qwen").turns_for("drive") == LOCAL_DRIVE_MAX_TURNS == 30
     for mode in ("dry-run", "background", "guide"):
         assert cfg.turns_for(mode) == 6
 
@@ -85,7 +87,7 @@ def test_max_turns_from_the_config_file_env_and_cli_still_apply(tmp_path, monkey
     toml = tmp_path / "t.toml"
     toml.write_text("max_turns = 4\n", encoding="utf-8")
     assert load_config(toml).turns_for("drive") == 4
-    monkeypatch.setenv("FREEFALL_MAX_TURNS", "8")
+    monkeypatch.setenv("FREEFLOW_MAX_TURNS", "8")
     assert load_config(toml).turns_for("drive") == 8
     args = build_parser().parse_args(["run", "--config", str(toml), "--max-turns", "3", "--text", "x"])
     assert _config_from_args(args).turns_for("drive") == 3
@@ -109,7 +111,7 @@ def _session(mode, **cfg):
 @pytest.mark.parametrize(
     "mode, cfg, turns",
     [
-        ("drive", {}, 10),
+        ("drive", {}, 30),
         ("background", {}, 6),
         ("dry-run", {}, 6),
         ("drive", {"max_turns": 5}, 5),
@@ -130,11 +132,11 @@ def test_the_app_session_gives_the_brain_the_modes_turn_limit(mode, cfg, turns):
 # ----------------------------------------- runaway runs still stop at 10 turns
 
 
-def test_the_repeat_detector_still_stops_a_ten_turn_run_at_turn_three():
+def test_the_repeat_detector_still_stops_a_ten_turn_run_early():
     brain, provider, backend, _ = _live("click 746 519\n", max_turns=DRIVE_MAX_TURNS)
     result = asyncio.run(brain.run("open the video"))
-    assert result.status == "stuck" and result.turns == 3
-    assert len(provider.calls) == 3 and _clicks(backend) == 2
+    assert result.status == "stuck" and result.turns == 3 + MORE_WAYS
+    assert len(provider.calls) == 3 + MORE_WAYS and _clicks(backend) == 2
 
 
 def test_a_run_that_keeps_changing_the_screen_stops_at_ten_turns():
@@ -186,7 +188,7 @@ def test_the_apps_esc_twice_stops_a_drive_task_with_the_default_turns():
         s.emit, s.request = emit, request
         try:
             brain = s.brain(model=FakeProvider(script=[f"click {10 * i} 10\n" for i in range(1, 20)]))
-            assert brain.cfg.max_turns == DRIVE_MAX_TURNS
+            assert brain.cfg.max_turns == LOCAL_DRIVE_MAX_TURNS
             s.job = asyncio.create_task(brain.run("click along the row"))
             await asyncio.gather(s.job, return_exceptions=True)
             await asyncio.gather(*escape)

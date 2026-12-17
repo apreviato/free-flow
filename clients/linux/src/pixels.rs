@@ -2,6 +2,8 @@
 //! that only the target's windows are pasted on (Private mode), downscaling
 //! and JPEG. Pure, so it is tested on any OS.
 
+use freeflow_client_core::scale;
+
 /// How one pixel is laid out in the source image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PixelFormat {
@@ -132,36 +134,11 @@ impl Canvas {
         n * (y2 - y1) as usize
     }
 
-    /// Box-average down by an integer factor so the width is at most `max_w`.
-    pub fn fit_width(self, max_w: u32) -> Canvas {
-        if self.width <= max_w || max_w == 0 {
-            return self;
-        }
-        let k = self.width.div_ceil(max_w) as usize;
-        let (w, h) = (self.width as usize / k, self.height as usize / k);
-        let mut rgb = vec![0u8; w * h * 3];
-        for y in 0..h {
-            for x in 0..w {
-                let mut sum = [0u32; 3];
-                for yy in 0..k {
-                    let row = (y * k + yy) * self.width as usize;
-                    for xx in 0..k {
-                        let p = (row + x * k + xx) * 3;
-                        for (s, v) in sum.iter_mut().zip(&self.rgb[p..p + 3]) {
-                            *s += *v as u32;
-                        }
-                    }
-                }
-                let d = (y * w + x) * 3;
-                for (out, s) in rgb[d..d + 3].iter_mut().zip(sum) {
-                    *out = (s / (k * k) as u32) as u8;
-                }
-            }
-        }
-        Canvas {
-            width: w as u32,
-            height: h as u32,
-            rgb,
+    /// Scale down until the long edge is at most `max_edge`, keeping the aspect.
+    pub fn fit(self, max_edge: u32) -> Canvas {
+        match scale::shrink(&self.rgb, self.width, self.height, 3, max_edge) {
+            Some((rgb, width, height)) => Canvas { width, height, rgb },
+            None => self,
         }
     }
 
@@ -187,8 +164,6 @@ pub fn to_canvas(rect: [f64; 4], region: [f64; 4], size: [u32; 2]) -> [i64; 4] {
     [x, y, (rect[2] * sx).round() as i64, (rect[3] * sy).round() as i64]
 }
 
-/// Frames wider than this are scaled down before encoding.
-pub const MAX_FRAME_WIDTH: u32 = 1920;
 pub const JPEG_QUALITY: u8 = 70;
 
 #[cfg(test)]
@@ -284,7 +259,7 @@ mod tests {
     fn downscales_and_encodes_jpeg() {
         let mut c = Canvas::black(8, 4);
         c.rgb.iter_mut().step_by(3).for_each(|r| *r = 200);
-        let small = c.fit_width(4);
+        let small = c.fit(4);
         assert_eq!((small.width, small.height, small.rgb[0]), (4, 2, 200));
         let jpeg = small.jpeg(JPEG_QUALITY).unwrap();
         assert_eq!(&jpeg[..2], &[0xff, 0xd8]);

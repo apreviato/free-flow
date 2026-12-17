@@ -55,6 +55,8 @@ pub struct SessionCreate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apps: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<Capture>,
@@ -66,7 +68,7 @@ pub struct SessionCreate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_notes: Option<bool>,
     /// The app that started the brain proves its owner token with a fresh
-    /// nonce and HMAC-SHA256(token, "freefall owner app\n" + nonce); the
+    /// nonce and HMAC-SHA256(token, "freeflow owner app\n" + nonce); the
     /// token itself never crosses the socket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_nonce: Option<String>,
@@ -84,6 +86,9 @@ pub struct InputTextAppend {
     /// The explicit Run button: the text names a routine, never a new prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine_only: Option<bool>,
+    /// The user dictates the task: whether more of it may come.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

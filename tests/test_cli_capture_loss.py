@@ -7,14 +7,14 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from freefall import cli, providers
-from freefall.act import backend
-from freefall.act.quartz import DryRunBackend
-from freefall.capture import backends, displays
-from freefall.config import Config
-from freefall.providers.fake import FakeProvider
-from freefall.telemetry import read_run
-from freefall.types import DisplayGeometry
+from freeflow import cli, providers
+from freeflow.act import backend
+from freeflow.act.quartz import DryRunBackend
+from freeflow.capture import backends, displays
+from freeflow.config import Config
+from freeflow.providers.fake import FakeProvider
+from freeflow.runlog import read_run
+from freeflow.types import DisplayGeometry
 
 
 @pytest.mark.parametrize("when", ["startup", "between turns", "during turn"])
@@ -64,7 +64,14 @@ def test_capture_loss(monkeypatch, tmp_path, capsys, when):
     monkeypatch.setattr(displays, "pick_display", lambda _: display)
     monkeypatch.setattr(displays, "cursor_position", lambda: (0, 0))
     monkeypatch.setattr(backends, "make_backend", lambda *_: SimpleNamespace(name="fake", grab=grab))
-    cfg = Config(provider="fake:demo", decider="local", fps=100, runs_dir=str(tmp_path), data_dir=str(tmp_path))
+    cfg = Config(
+        provider="fake:demo",
+        decider="local",
+        fps=100,
+        runs_dir=str(tmp_path),
+        log_sessions=True,
+        data_dir=str(tmp_path),
+    )
     monkeypatch.setattr(cli, "load_config", lambda *_: cfg)
     rc = cli.main(["run", "--text", "test", "--no-tap"])
     output = capsys.readouterr().out

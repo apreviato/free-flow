@@ -13,13 +13,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from freefall import catalog
-from freefall.cli import main
-from freefall.config import Config, load_config
-from freefall.providers import get_provider
-from freefall.providers.base import Frame, Message, ProviderError, ToolSpec
-from freefall.providers.openai_compatible import is_ollama
-from freefall.providers.vercel import tool_call_line
+from freeflow import catalog
+from freeflow.cli import main
+from freeflow.config import Config, load_config
+from freeflow.providers import get_provider
+from freeflow.providers.base import Frame, Message, ProviderError, ToolSpec
+from freeflow.providers.openai_compatible import is_ollama
+from freeflow.providers.vercel import tool_call_line
 
 KEY = "vck_test0000secret0000value0000"
 OR_KEY = "sk-or-v1-test0000secret0000value"
@@ -157,7 +157,7 @@ def tool_call_events(name="click", args='{"x": 120, "y": 340}'):
 
 def vercel_cfg(monkeypatch, server) -> Config:
     monkeypatch.setenv("AI_GATEWAY_API_KEY", KEY)
-    monkeypatch.setenv("FREEFALL_VERCEL_BASE_URL", server.url + "/v1")
+    monkeypatch.setenv("FREEFLOW_VERCEL_BASE_URL", server.url + "/v1")
     return Config()
 
 
@@ -213,7 +213,7 @@ def test_tool_call_lines_follow_the_declared_argument_order():
 
 
 def test_run_dry_run_with_vercel_against_the_fake_gateway(offline, server, monkeypatch, tmp_path, capsys):
-    """Done check: `freefall run --provider vercel:<model>` plans in dry run
+    """Done check: `freeflow run --provider vercel:<model>` plans in dry run
     through the fake gateway (tool call turn, then a text turn)."""
     from test_voice_local import _fake_capture
 
@@ -225,7 +225,7 @@ def test_run_dry_run_with_vercel_against_the_fake_gateway(offline, server, monke
     )
     server.routes[("POST", "/v1/chat/completions")] = lambda body: sse(*next(turns))
     vercel_cfg(monkeypatch, server)
-    monkeypatch.setattr("freefall.act.backend.live_backend", lambda: pytest.fail("unexpected live input"))
+    monkeypatch.setattr("freeflow.act.backend.live_backend", lambda: pytest.fail("unexpected live input"))
     conf = tmp_path / "c.toml"
     conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n')
     _fake_capture(monkeypatch)
@@ -308,8 +308,8 @@ VERCEL_BODY = {
 
 
 def catalog_cfg(monkeypatch, server, tmp_path) -> Config:
-    monkeypatch.setenv("FREEFALL_OPENROUTER_BASE_URL", server.url + "/api/v1")
-    monkeypatch.setenv("FREEFALL_VERCEL_BASE_URL", server.url + "/v1")
+    monkeypatch.setenv("FREEFLOW_OPENROUTER_BASE_URL", server.url + "/api/v1")
+    monkeypatch.setenv("FREEFLOW_VERCEL_BASE_URL", server.url + "/v1")
     server.routes[("GET", "/api/v1/models")] = lambda _: (200, "application/json", json.dumps(OR_BODY).encode())
     server.routes[("GET", "/v1/models")] = lambda _: (200, "application/json", json.dumps(VERCEL_BODY).encode())
     return Config(data_dir=str(tmp_path))
@@ -363,13 +363,13 @@ def test_catalog_cache_fresh_stale_and_offline_fallback(offline, server, monkeyp
 
 
 def test_catalog_with_no_network_and_no_cache_is_a_plain_error(offline, monkeypatch, tmp_path):
-    monkeypatch.setenv("FREEFALL_OPENROUTER_BASE_URL", "http://127.0.0.1:9/api/v1")  # discard port: refused
+    monkeypatch.setenv("FREEFLOW_OPENROUTER_BASE_URL", "http://127.0.0.1:9/api/v1")  # discard port: refused
     with pytest.raises(catalog.CatalogError, match="no cached copy"):
         catalog.load("openrouter", Config(data_dir=str(tmp_path)))
 
 
 def test_models_command_lists_only_qualifying_models(offline, server, monkeypatch, tmp_path, capsys):
-    """Done check: `freefall models --provider openrouter --vision --tools`."""
+    """Done check: `freeflow models --provider openrouter --vision --tools`."""
     catalog_cfg(monkeypatch, server, tmp_path)
     conf = tmp_path / "c.toml"
     conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\n')
@@ -394,28 +394,34 @@ def test_committed_tested_list_is_valid():
 def ollama_cfg(server, tmp_path, think_toml: str = "") -> Config:
     conf = tmp_path / "c.toml"
     conf.write_text(f'[base_urls]\nollama = "{server.url}/v1"\n' + think_toml)
-    server.routes[("POST", "/v1/chat/completions")] = lambda body: sse(
-        {"choices": [{"delta": {"content": "click 1 2\n"}}]}
+    reply = (
+        b'{"message": {"role": "assistant", "content": "click 1 2\\n"}, "done": false}\n'
+        b'{"message": {"content": ""}, "done": true, "prompt_eval_count": 9, "eval_count": 4}\n'
     )
+    server.routes[("POST", "/api/chat")] = lambda body: (200, "application/x-ndjson", reply)
     return load_config(conf)
 
 
-def test_ollama_turns_thinking_off_by_default(offline, server, tmp_path):
+def test_ollama_uses_its_own_api_with_thinking_off_and_room_for_the_screen(offline, server, tmp_path):
     p = get_provider("ollama:qwen3-vl:8b", ollama_cfg(server, tmp_path))
     assert collect(p, images=[FRAME]) == "click 1 2\n"
     body = server.requests[0]["body"]
-    # /v1 shape (reasoning_effort) and native shape (think) both say off.
-    assert body["reasoning_effort"] == "none" and body["think"] is False
+    assert body["think"] is False and body["keep_alive"] == "15m"
+    assert body["options"]["num_ctx"] == 8192 and body["options"]["num_predict"] > 0
+    assert body["messages"][-1]["images"] == [FRAME.b64()] and isinstance(body["messages"][-1]["content"], str)
     assert "authorization" not in {k.lower() for k in server.requests[0]["headers"]}
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (9, 4)
 
 
 def test_ollama_think_override_all_models_and_per_model(offline, server, tmp_path):
     p = get_provider("ollama:qwen3-vl:8b", ollama_cfg(server, tmp_path, "[ollama]\nthink = true\n"))
     collect(p)
-    assert "think" not in server.requests[-1]["body"] and "reasoning_effort" not in server.requests[-1]["body"]
-    cfg = ollama_cfg(server, tmp_path, '[ollama]\nthink = ["qwen3-vl:8b"]\n')
+    assert "think" not in server.requests[-1]["body"]
+    cfg = ollama_cfg(server, tmp_path, '[ollama]\nthink = ["qwen3-vl:8b"]\nnum_ctx = 16384\nkeep_alive = "1h"\n')
     collect(get_provider("ollama:qwen3-vl:8b", cfg))
     assert "think" not in server.requests[-1]["body"]
+    assert server.requests[-1]["body"]["options"]["num_ctx"] == 16384
+    assert server.requests[-1]["body"]["keep_alive"] == "1h"
     collect(get_provider("ollama:gemma4:4b", cfg))
     assert server.requests[-1]["body"]["think"] is False
 
@@ -425,18 +431,20 @@ def test_ollama_think_config_is_validated(tmp_path):
     conf.write_text('[ollama]\nthink = "yes"\n')
     with pytest.raises(ValueError, match="ollama.think"):
         load_config(conf)
+    for bad in ("num_ctx = 100", 'num_ctx = "8192"', "num_ctx = true", "keep_alive = 5"):
+        conf.write_text(f"[ollama]\n{bad}\n")
+        with pytest.raises(ValueError, match=f"ollama.{bad.split()[0]}"):
+            load_config(conf)
     conf.write_text("[ollama]\nthinking = true\n")
     with pytest.raises(ValueError, match="unknown keys"):
         load_config(conf)
 
 
-def test_ollama_is_detected_by_spec_or_its_loopback_port():
-    assert is_ollama("ollama", "http://192.168.1.4:11434/v1")
-    assert is_ollama("openai-compatible", "http://127.0.0.1:11434/v1")
-    assert is_ollama("openai-compatible", "http://localhost:11434/v1")
-    assert not is_ollama("openai-compatible", "http://127.0.0.1:8000/v1")
-    assert not is_ollama("lmstudio", "http://localhost:1234/v1")
-    assert not is_ollama("openai-compatible", "https://example.com:11434/v1")
+def test_a_compatible_spec_at_ollamas_loopback_port_is_ollama():
+    assert is_ollama("http://127.0.0.1:11434/v1")
+    assert is_ollama("http://localhost:11434/v1")
+    assert not is_ollama("http://127.0.0.1:8000/v1")
+    assert not is_ollama("https://example.com:11434/v1")
     # Other compatible servers get no Ollama fields.
     p = get_provider("lmstudio:qwen", Config())
     body = p.payload([Message("user", "hi")], [], 10)
@@ -444,7 +452,7 @@ def test_ollama_is_detected_by_spec_or_its_loopback_port():
 
 
 def test_doctor_lists_the_vercel_key_by_name_only(monkeypatch, capsys):
-    from freefall import cli
+    from freeflow import cli
 
     monkeypatch.setenv("AI_GATEWAY_API_KEY", KEY)
     monkeypatch.setattr(cli, "_perm_checks", lambda: [])
@@ -467,7 +475,7 @@ def test_doctor_lists_the_vercel_key_by_name_only(monkeypatch, capsys):
 
 
 def test_vercel_key_shape_is_redacted():
-    from freefall.redact import redact
+    from freeflow.redact import redact
 
     assert redact("bad key vck_AbCdEf0123456789xyz here") == "bad key [redacted] here"
 
@@ -505,28 +513,29 @@ def test_reasoning_effort_is_never_sent_to_hosted_routers():
         assert "reasoning_effort" not in body, spec
 
 
-def test_ollama_thinking_off_wins_over_reasoning_effort():
-    body = get_provider("ollama:qwen3-vl:8b", Config(reasoning_effort="high")).payload([Message("user", "hi")], [], 10)
+def test_ollama_through_the_compatible_spec_keeps_thinking_off():
+    cfg = Config(reasoning_effort="high")
+    cfg.base_urls["openai-compatible"] = "http://127.0.0.1:11434/v1"
+    body = get_provider("openai-compatible:qwen3-vl:8b", cfg).payload([Message("user", "hi")], [], 10)
     assert body["reasoning_effort"] == "none" and body["think"] is False
-    # With thinking kept on, the configured effort goes out.
-    cfg = Config(reasoning_effort="low", ollama={"think": True})
-    body = get_provider("ollama:qwen3-vl:8b", cfg).payload([Message("user", "hi")], [], 10)
-    assert body["reasoning_effort"] == "low" and "think" not in body
+    cfg.ollama["think"] = True  # with thinking kept on, the configured effort goes out
+    body = get_provider("openai-compatible:qwen3-vl:8b", cfg).payload([Message("user", "hi")], [], 10)
+    assert body["reasoning_effort"] == "high" and "think" not in body
 
 
 def test_a_cloned_repo_config_cannot_set_reasoning_effort(tmp_path, monkeypatch, capsys):
-    import freefall.config as config
+    import freeflow.config as config
 
     repo = tmp_path / "repo"
     repo.mkdir()
     monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "none.toml", config.CWD_CONFIG])
     monkeypatch.chdir(repo)
-    monkeypatch.delenv("FREEFALL_REASONING_EFFORT", raising=False)
-    (repo / "freefall.toml").write_text('reasoning_effort = "high"\nmax_turns = 7\n', encoding="utf-8")
+    monkeypatch.delenv("FREEFLOW_REASONING_EFFORT", raising=False)
+    (repo / "freeflow.toml").write_text('reasoning_effort = "high"\nmax_turns = 7\n', encoding="utf-8")
     cfg = config.load_config()
     assert cfg.reasoning_effort == "" and cfg.max_turns == 7
     assert "reasoning_effort" in capsys.readouterr().err
     # The user's own config (or --config) and the real environment still set it.
-    assert config.load_config(repo / "freefall.toml").reasoning_effort == "high"
-    monkeypatch.setenv("FREEFALL_REASONING_EFFORT", "none")
+    assert config.load_config(repo / "freeflow.toml").reasoning_effort == "high"
+    monkeypatch.setenv("FREEFLOW_REASONING_EFFORT", "none")
     assert config.load_config().reasoning_effort == "none"

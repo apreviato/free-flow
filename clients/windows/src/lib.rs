@@ -1,7 +1,7 @@
-//! Freefall client for Windows.
+//! FreeFlow client for Windows.
 //!
 //! The session, protocol, safety and privacy rules come from
-//! `freefall-client-core`. This crate adds the Windows backends:
+//! `freeflow-client-core`. This crate adds the Windows backends:
 //!
 //! - capture: Windows.Graphics.Capture. Full screen (the default): one
 //!   monitor item. Private mode (opt-in): one item per top-level window of
@@ -31,11 +31,11 @@ pub mod winlist;
 #[cfg(windows)]
 pub mod win;
 
-use freefall_client_core::fakes;
-use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use freeflow_client_core::fakes;
+use freeflow_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
 pub const CLIENT_NAME: &str = concat!(
-    "freefall-windows/",
+    "freeflow-windows/",
     env!("CARGO_PKG_VERSION_MAJOR"),
     ".",
     env!("CARGO_PKG_VERSION_MINOR")
@@ -48,9 +48,9 @@ pub fn disclosure(a: &Args) -> String {
         None => "your full screen (display 1)".into(),
     };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "FreeFlow is sharing {what} with the brain at {} until this run ends. \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
-         Esc twice may not reach Freefall while a window running as administrator has focus; \
+         Esc twice may not reach FreeFlow while a window running as administrator has focus; \
          click another window first, or close this terminal to stop.",
         a.brain
     )
@@ -82,8 +82,9 @@ pub fn main() -> i32 {
 /// A real run, with the bundled brain started first when none listens
 /// (public #1213), before anything is shared.
 fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
+    runner::consent(a, runner::ask_terminal)?;
     let exe = std::env::current_exe().unwrap_or_default();
-    let mut started = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
+    let mut started = brain::ensure(&a.brain, &exe, brain::START_WAIT, a.live())?;
     if let Some(b) = &started {
         for note in b.notes() {
             eprintln!("brain: {note}");
@@ -115,13 +116,20 @@ pub fn explain(error: String) -> String {
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let backends = win::backends(
+        target,
+        a.mode == freeflow_client_core::protocol::Mode::Background,
+        !a.app,
+    )?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
+        confirm: Some(win::confirm::confirmer()),
+        focus: Some(win::focus::reader(target)),
+        draws: true,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -131,6 +139,9 @@ fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
+        confirm: None,
+        focus: None,
+        draws: false,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
@@ -141,7 +152,7 @@ mod tests {
 
     #[test]
     fn client_name_reports_the_package_release() {
-        let release = CLIENT_NAME.strip_prefix("freefall-windows/").unwrap();
+        let release = CLIENT_NAME.strip_prefix("freeflow-windows/").unwrap();
         assert!(release.split('.').eq(env!("CARGO_PKG_VERSION").split('.').take(2)));
     }
 
@@ -163,7 +174,7 @@ mod tests {
         let refused = "cannot reach the brain: connection refused (os error 10061)".to_string();
         let explained = explain(refused.clone());
         assert!(explained.starts_with(&refused));
-        assert!(explained.contains("freefall-brain.cmd"), "{explained}");
+        assert!(explained.contains("freeflow-brain.cmd"), "{explained}");
         assert!(explained.contains("--port"), "{explained}");
         let other = "handshake failed: bad response".to_string();
         assert_eq!(explain(other.clone()), other);

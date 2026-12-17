@@ -19,12 +19,12 @@ import json
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.decide.local import risky
-from freefall.elements import parse_table
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
+from freeflow.commands import parse_line
+from freeflow.decide.fake import FakeDecider
+from freeflow.decide.local import risky
+from freeflow.elements import parse_table
+from freeflow.providers.fake import FakeProvider
+from freeflow.safety.gate import SafetyGate
 
 from brain_host import as_brain_host
 from test_elements import client, payload
@@ -65,7 +65,7 @@ async def replay(
     `fail_after_refusal`, every line after a refused confirmation comes back
     ok=false. Returns (lines run, confirmations,
     planner); every confirmation is refused."""
-    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
+    monkeypatch.setenv("FREEFLOW_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
     if decider_fails:
 
         async def broken(self, questions, **kw):
@@ -76,7 +76,7 @@ async def replay(
         original = FakeDecider.decide
         monkeypatch.setattr(FakeDecider, "decide", broken)
     planner = FakeProvider(script=[script])
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("freeflow.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
     state = dict(held=[], frontmost_app="FixtureApp", pointer=dict(x=1, y=1))
     as_brain_host(monkeypatch, platform)

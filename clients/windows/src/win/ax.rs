@@ -13,20 +13,23 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use freefall_client_core::backend::{Accessibility, AxAction};
-use freefall_client_core::privacy::{AxNode, TargetBinding};
-use freefall_client_core::protocol::AxElement;
+use freeflow_client_core::backend::{Accessibility, AxAction};
+use freeflow_client_core::privacy::{AxNode, TargetBinding};
+use freeflow_client_core::protocol::AxElement;
+use std::time::{Duration, Instant};
+
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
-    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
-    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId,
+    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
+    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
-use windows::core::BSTR;
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::core::{BSTR, Interface};
 
 use super::probe;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
@@ -42,6 +45,7 @@ const _: () = {
     assert!(UIA_AutomationIdPropertyId.0 == property::AUTOMATION_ID);
     assert!(UIA_HelpTextPropertyId.0 == property::HELP_TEXT);
     assert!(UIA_IsPasswordPropertyId.0 == property::IS_PASSWORD);
+    assert!(UIA_IsOffscreenPropertyId.0 == property::IS_OFFSCREEN);
 };
 
 /// Bounds of one read, so a huge app cannot stall the session.
@@ -60,7 +64,23 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+    /// What the window in front held at the last read.
+    front: Option<Front>,
 }
+
+struct Front {
+    /// Its app's windows that were read, the topmost first.
+    windows: Vec<isize>,
+    target: TargetBinding,
+    tree: Vec<AxNode>,
+    /// A window that was slow to say is not asked again before this.
+    until: Instant,
+}
+
+/// An app that does not answer must not hold up the session.
+const ANSWER_MS: u32 = 1500;
+/// A window that takes longer than this to read is read less often.
+const SLOW: Duration = Duration::from_millis(500);
 
 impl WinAx {
     pub fn new(background: bool) -> Result<WinAx, String> {
@@ -68,6 +88,10 @@ impl WinAx {
         unsafe {
             let uia: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
+            if let Ok(uia) = uia.cast::<IUIAutomation2>() {
+                let _ = uia.SetConnectionTimeout(ANSWER_MS);
+                let _ = uia.SetTransactionTimeout(ANSWER_MS);
+            }
             let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
             for id in property::CACHED {
                 cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
@@ -82,6 +106,7 @@ impl WinAx {
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
+                front: None,
             })
         }
     }
@@ -90,7 +115,14 @@ impl WinAx {
     fn read(&mut self, e: &IUIAutomationElement, under_password: bool, depth: usize) -> Result<UiaElement, String> {
         // SAFETY: cached reads on an element from this thread's UIA client.
         unsafe {
-            let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
+            // Scrolled out of view: its place is under something else.
+            let hidden = e.CachedIsOffscreen().is_ok_and(|b| b.as_bool());
+            // Unknown: "group", never listed as a control.
+            let control_type = if hidden {
+                0
+            } else {
+                e.CachedControlType().map(|c| c.0).unwrap_or(0)
+            };
             let is_password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true); // unknown: treat as secret
             let r = e.CachedBoundingRectangle().unwrap_or_default();
             let mut out = UiaElement {
@@ -182,24 +214,87 @@ impl Accessibility for WinAx {
         }
         // Only the target's own top-level windows: no other process is read.
         let windows = probe::windows();
-        for (hwnd, _) in winlist::paint_order(&windows, target).into_iter().rev() {
-            // A Store app is read from its CoreWindow: the frame around it
-            // belongs to the frame host, and to_ax drops other processes' nodes.
-            let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
-            if pid != target.pid {
-                continue; // changed owner between the list and the read
-            }
-            // SAFETY: a window of the target, checked just above.
-            let root = match unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root), &self.cache) } {
-                Ok(r) => r,
-                Err(_) => continue, // closed between the list and the read
-            };
-            let mut e = self.read(&root, false, 0)?;
-            map_rects(&mut e, region, frame);
-            self.last.push(e);
+        let windows = winlist::paint_order(&windows, target).into_iter().rev().map(|(h, _)| h);
+        self.read_windows(windows.collect(), target, region, frame)
+    }
+
+    fn reads_front(&self) -> bool {
+        true
+    }
+
+    fn front(&mut self, region: [f64; 4], frame: [u32; 2]) -> Option<(TargetBinding, Vec<AxNode>)> {
+        let windows = probe::windows();
+        // SAFETY: no arguments.
+        let front = unsafe { GetForegroundWindow() }.0 as isize;
+        let ours = |pid| probe::image_path(pid).is_some_and(|p| p.to_ascii_lowercase().ends_with("freeflow-app.exe"));
+        let at = windows.iter().position(|(h, _)| *h == front)?;
+        let at = if ours(windows[at].1.owner.pid) {
+            // The bar was used last: the window under it is the one meant.
+            windows.iter().position(|(_, w)| w.on_screen && !ours(w.owner.pid))?
+        } else {
+            at
+        };
+        let target = windows[at].1.owner;
+        // Its app's menus and dialogs lie above it; its other windows, below,
+        // may be covered.
+        let mine = windows[..=at].iter().filter(|(_, w)| w.owner == target);
+        let mine: Vec<isize> = mine.map(|(h, _)| *h).collect();
+        let before = self.front.take().filter(|f| f.windows == mine && f.target == target);
+        if let Some(f) = before.as_ref().filter(|f| Instant::now() < f.until) {
+            let tree = f.tree.clone();
+            self.front = before;
+            return Some((target, tree));
         }
-        let start = probe::memo_start_time();
-        Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
+        let kept = (std::mem::take(&mut self.store), std::mem::take(&mut self.last));
+        let start = Instant::now();
+        let mut tree = self.read_windows(mine.clone(), target, region, frame).ok()?;
+        let took = start.elapsed();
+        if let Some(f) = before
+            && tree.is_empty()
+            && !f.tree.is_empty()
+        {
+            // It is there and did not answer in time: what it said before.
+            (self.store, self.last) = kept;
+            tree = f.tree;
+        }
+        let pause = if took > SLOW { took * 4 } else { Duration::ZERO };
+        self.front = Some(Front {
+            windows: mine,
+            target,
+            tree: tree.clone(),
+            until: Instant::now() + pause,
+        });
+        Some((target, tree))
+    }
+
+    fn unmoved(&mut self, element: &AxElement, region: [f64; 4], frame: [u32; 2]) -> Option<TargetBinding> {
+        let f = self.front.as_ref()?;
+        // SAFETY: no arguments.
+        let now = unsafe { GetForegroundWindow() }.0 as isize;
+        let windows = probe::windows();
+        let at = windows.iter().position(|(h, _)| *h == now)?;
+        let mine = windows[..=at].iter().filter(|(_, w)| w.owner == f.target);
+        if !mine.map(|(h, _)| h).eq(f.windows.iter()) {
+            return None; // another window, or a menu or a dialog over it
+        }
+        let found = uia::locate(&self.last, element, &probe::memo_start_time(), f.target)?;
+        let live = self.store.get(found.handle)?;
+        // SAFETY: plain reads on a live element; one that is gone fails.
+        let (name, r, hidden) = unsafe {
+            (
+                live.CurrentName().ok()?.to_string(),
+                live.CurrentBoundingRectangle().ok()?,
+                live.CurrentIsOffscreen().ok()?.as_bool(),
+            )
+        };
+        let rect = [r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from);
+        let rect = uia::frame_rect(rect, region, frame);
+        let near = rect.iter().zip(found.rect).all(|(a, b)| (a - b).abs() <= 1);
+        (!hidden && near && name == found.name).then_some(f.target)
+    }
+
+    fn forget(&mut self) {
+        self.front = None;
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
@@ -255,5 +350,74 @@ impl Accessibility for WinAx {
         }
         .map_err(err("act"))?;
         Ok(act.via())
+    }
+}
+
+impl WinAx {
+    fn read_windows(
+        &mut self,
+        windows: Vec<isize>,
+        target: TargetBinding,
+        region: [f64; 4],
+        frame: [u32; 2],
+    ) -> Result<Vec<AxNode>, String> {
+        for hwnd in windows {
+            // A Store app is read from its CoreWindow: the frame around it
+            // belongs to the frame host, and to_ax drops other processes' nodes.
+            let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
+            if pid != target.pid {
+                continue; // changed owner between the list and the read
+            }
+            // SAFETY: a window of the target, checked just above.
+            let root = match unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root), &self.cache) } {
+                Ok(r) => r,
+                Err(_) => continue, // closed between the list and the read
+            };
+            let mut e = self.read(&root, false, 0)?;
+            map_rects(&mut e, region, frame);
+            self.last.push(e);
+        }
+        let start = probe::memo_start_time();
+        Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freeflow_client_core::privacy::front_table;
+
+    #[test]
+    fn the_window_in_front_is_listed_by_name_and_place() {
+        super::super::init().unwrap();
+        let mut ax = WinAx::new(false).unwrap();
+        let (region, frame) = ([0.0, 0.0, 1920.0, 1080.0], [1280, 720]);
+        for _ in 0..3 {
+            let start = Instant::now();
+            // Nothing is in front on a locked or headless PC.
+            let Some((target, tree)) = ax.front(region, frame) else {
+                return;
+            };
+            let took = start.elapsed();
+            let (table, truncated) = front_table(&tree, target, frame);
+            println!(
+                "{} read, {} listed, cut short: {truncated}, {took:?}",
+                ax.store.len(),
+                table.len()
+            );
+            for e in &table {
+                let (x, y) = (e.x + e.w / 2, e.y + e.h / 2);
+                assert!((0..1280).contains(&x) && (0..720).contains(&y), "{e:?}");
+            }
+            for role in [
+                "button", "field", "document", "menuitem", "row", "cell", "link", "tab", "text",
+            ] {
+                let named = table.iter().filter(|e| e.role == role && e.title.is_some()).count();
+                println!(
+                    "  {role}: {} ({named} named)",
+                    table.iter().filter(|e| e.role == role).count()
+                );
+            }
+        }
     }
 }

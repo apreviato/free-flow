@@ -13,12 +13,12 @@ from io import BytesIO
 import pytest
 from PIL import Image
 
-from freefall import instant
-from freefall.commands import Command, Rejected, parse_line
-from freefall.config import Config
-from freefall.safety.gate import SafetyGate
-from freefall.server import Hub
-from freefall.server.session import HEADER
+from freeflow import instant
+from freeflow.commands import Command, Rejected, parse_line
+from freeflow.config import Config
+from freeflow.safety.gate import SafetyGate
+from freeflow.server import Hub
+from freeflow.server.session import HEADER
 from brain_host import as_brain_host
 from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
@@ -181,7 +181,7 @@ def test_plan_lines_parse_and_pass_through_the_gate():
     for text in ["scroll down", "next tab", "zoom in", "press cmd+t", "type hi", "open Safari"]:
         lines += instant.plan(instant.match(text, platform="macos"), 640, 400)
     assert lines == [
-        "scroll 320 200 0 360",
+        "scroll 320 200 0 180",
         "press control+tab",
         "press cmd+=",
         "press cmd+t",
@@ -200,7 +200,7 @@ def test_plan_lines_parse_and_pass_through_the_gate():
     with pytest.raises(instant.InstantError):
         instant.plan(click, 640, 400, (700, 20))
     # Scrolls land at the pointer when it is over the frame.
-    assert instant.plan(instant.match("scroll up"), 640, 400, (5, 6)) == ["scroll 5 6 0 -360"]
+    assert instant.plan(instant.match("scroll up"), 640, 400, (5, 6)) == ["scroll 5 6 0 -180"]
 
 
 @pytest.mark.parametrize("platform", ["macos", "windows"])
@@ -306,11 +306,11 @@ class NoNetwork:
         monkeypatch.setattr(socket.socket, "connect", connect)
         monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
         monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
-        monkeypatch.setattr("freefall.server.session.get_provider", no_model)
+        monkeypatch.setattr("freeflow.server.session.get_provider", no_model)
 
 
 @asynccontextmanager
-async def client(mode="dry-run", **cfg):
+async def client(mode="dry-run", platform=None, **cfg):
     # A real provider and decider spec with no key set: instant commands must
     # not need either.
     config = Config(**{"provider": "openai:gpt-6-luna", "decider": "openai:gpt-6-luna", "stt": "fake:search", **cfg})
@@ -323,6 +323,7 @@ async def client(mode="dry-run", **cfg):
                 mode=mode,
                 modes=["dry-run", "background", "drive"],
                 drive_consent=True,
+                **({"platform": platform} if platform else {}),
                 **owner_fields(),
                 displays=[dict(id=7, width_pt=64, height_pt=48, scale=2, origin=[100, 50])],
             )
@@ -376,7 +377,7 @@ def test_done_check_scroll_down_text_to_posted_event_under_50_ms_no_network(monk
                 await send(ws, "input.text.append", text="scroll down")
                 c = (await until(ws, "computer.commands"))["cmds"][0]
                 to_command.append((time.perf_counter() - t0) * 1000)
-                assert c["line"] == "scroll 64 48 0 360" and c["mode"] == "dry-run"
+                assert c["line"] == "scroll 64 48 0 42" and c["mode"] == "dry-run"
                 await ack(ws, c)
                 report = await until(ws, "clock.report", cmd_id=c["cmd_id"])
                 to_ack.append((time.perf_counter() - t0) * 1000)
@@ -428,13 +429,13 @@ def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
         async with client("drive") as (ws, s):
             await send(ws, "input.text.append", text="scroll down 2", pointer=dict(x=110, y=60))
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "scroll 20 20 0 240" and c["mode"] == "drive"
+            assert c["line"] == "scroll 20 20 0 28" and c["mode"] == "drive"
             await ack(ws, c)
             await asyncio.wait_for(s.job, 1)
             # No pointer with this request (typed): the frame centre.
             await send(ws, "input.text.append", text="a little more")
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "scroll 64 48 0 120"
+            assert c["line"] == "scroll 64 48 0 40"
             await ack(ws, c)
             await asyncio.wait_for(s.job, 1)
             # A typed "click" has no pointer: nothing is clicked.
@@ -450,7 +451,16 @@ def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
             await send(ws, "input.text.append", text="click", pointer=dict(x=10, y=10))
             assert "pointer" in (await until(ws, "error", code="instant"))["message"]
             await asyncio.wait_for(s.job, 1)
-            # A client refusal ends the instant task with its reason.
+
+    asyncio.run(run())
+
+
+def test_an_app_that_is_not_there_ends_the_instant_task_with_the_reason(monkeypatch):
+    NoNetwork(monkeypatch)
+    as_brain_host(monkeypatch, "macos")
+
+    async def run():
+        async with client("drive", platform="macos") as (ws, s):
             await send(ws, "input.text.append", text="open Nonexistent App")
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == 'open "Nonexistent"'
@@ -490,7 +500,7 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
         built.append(args[0])
         return Planner()
 
-    monkeypatch.setattr("freefall.server.session.get_provider", provider)
+    monkeypatch.setattr("freeflow.server.session.get_provider", provider)
     monkeypatch.setenv(
         "OPENAI_API_KEY", "test-key"
     )  # stand-in planner: no real key, but a task's start checks that one is set (missing_key)

@@ -1,85 +1,87 @@
-# Freefall clients for Windows and Linux
+# The Windows and Linux desktop clients
 
-Rust workspace: `core` (shared, OS-neutral), `windows`, `linux`. The macOS
-client is the Swift package in `app/` (moving to `clients/macos/`). Layout,
-technology choice and first tasks: `MONOREPO.md`.
+FreeFlow has one brain (Python, `src/freeflow`) that plans, and one client per OS that captures the screen, reads accessibility and acts. They speak the protocol in `protocol/` over a loopback WebSocket. The macOS client is the Swift app in `app/`.
 
 ```
-make test-clients       # every Rust test, plus end-to-end runs against the real brain with the fake model
-make test-windows       # Windows crate only
-make check-windows      # type-check the real Windows backends from any OS (needs the msvc target in rustup)
-make test-linux         # Linux crate only
-make check-linux        # type-check the Linux backends for x86_64 Linux from any OS (rustup target)
-make e2e-linux          # Linux only: real backends against Xvfb, at-spi2-core and GTK windows
-make appimage-linux     # Linux x86_64 only: AppImage with the bundled brain (never published)
-make build-clients      # release binaries
+app/        the desktop app for Windows and Linux: freeflow-app
+protocol/   the wire contract: events, envelope, payloads
+core/       session, command line, safety, privacy, fakes: shared, OS-neutral
+windows/    Windows backends and the freeflow-windows binary
+linux/      Linux backends and the freeflow-linux binary
+scripts/    fake_brain.py (the real brain with a scripted model), fake_ollama.py
 ```
 
-The Windows client's real backends, its fixture app, end-to-end test and MSI
-packaging: `windows/README.md`.
-
-Every test runs on any OS: the OS seams (`core/src/backend.rs`: capture,
-accessibility, input, process identity) have fakes (`core/src/fakes.rs`) that
-never capture the real screen or touch the real pointer or keyboard. The
-end-to-end tests start the brain with the scripted fake model
-(`scripts/fake_brain.py`, loopback only, no key) when `FREEFALL_PYTHON` points
-at a Python with the brain installed; `make test-clients` sets it.
-
-Try a client against a local brain, with the fakes:
+## Use
 
 ```
-cargo run --manifest-path clients/Cargo.toml -p freefall-linux -- --fake --text "show me a dry run"
+freeflow-windows --text "..."            show what it would do (dry run)
+freeflow-windows --live --text "..."     do it: asks you to type "live" first
+freeflow-windows --private notepad ...   see and use only that app
+freeflow-windows --help
 ```
 
-Modes: dry-run (the default), background, guide (explain, point and draw;
-the client refuses every acting command itself) and drive (needs the app's
-consent flow, so the headless binaries refuse it).
+`freeflow-linux` takes the same flags. Exit status: 0 done or stopped by you, 1 the task failed or ran out of time, 2 bad arguments.
 
-## Linux client
+| Mode | |
+|---|---|
+| `dry-run` | the default: prints each step as `would click 640 360` |
+| `drive` (`--live`) | the real mouse and keyboard |
+| `background` | acts inside the `--private` app through accessibility; the mouse does not move |
+| `guide` | explains, never acts |
 
-```
-freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
-```
+**Consent.** `--live` needs a yes: `live` typed in the terminal, or `--yes-live`. The brain must allow it too: the one the client starts does, and one you start yourself needs `freeflow serve --allow-live`.
 
-| Part | X11 | Wayland |
+**Questions.** Before a risky step (send, delete, pay, credentials, Return in a message field) a dialog asks. No is the default, and no answer within 55 seconds is a no. A yes counts only when the window that was in front is in front again. On Linux the dialog is `zenity` or `kdialog`; with neither installed the step does not run. The app starts the brain with `--no-confirm`, so none of these come up there unless *Ask before it sends, deletes, pays or closes something* is on.
+
+**Focus.** While acting, the client tells the brain the role and name of the focused element, so the safety check can tell a text field from a Send button. It never sends what is in the field.
+
+## The app
+
+`freeflow-app` is a window, a tray icon and two shortcuts, in Rust with egui. It knows nothing about models: each thing it does is one `freeflow desktop ...` command (`src/freeflow/desktop.py`), and a task is the same brain, client, safety check and questions as `freeflow run`.
+
+- **Ready before you finish.** `freeflow desktop run` starts with the first letter or word: the brain connects and the model reads the instructions and the screen. The task follows on standard input as JSON lines, and a spoken one may grow (`"more": true`).
+- **Drawing.** The client prints what the model draws as `draw: {...}` lines. The app hands them to a second process, `freeflow-app --overlay`: a window over the whole screen that takes no clicks and no focus, is left out of screenshots on Windows, and ends when there is nothing left to show. On X11 it needs a compositor. Wayland lets no program do this.
+- **Light.** While a task runs on Windows the same window draws a light along the edges of the screen, in place of the border Windows draws around what is captured.
+- **Speaking.** `piper.rs` keeps the Piper program open and plays what it makes, sentence by sentence. `voice.rs` uses the system's voices: SAPI on Windows, `spd-say` or `espeak-ng` on Linux.
+- **Settings.** Models, speech and limits are in FreeFlow's `config.toml`; the shortcuts and *Always do the task* are in `app.json` beside it.
+- `freeflow-app --hidden` starts it in the tray. A second start shows the running one, so on Wayland bind that to a key.
+
+## Linux
+
+| | X11 | Wayland |
 |---|---|---|
-| Full screen (default) | root window, RandR monitors | ScreenCast portal, monitor source, PipeWire (`pipewire` feature) |
-| Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | ScreenCast portal, window source (the compositor streams that one window) |
-| Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read; full-screen runs never touch AT-SPI | same |
-| Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
-| Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
-| Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
+| Full screen | root window, RandR monitors | ScreenCast portal, PipeWire (`pipewire` build feature) |
+| `--private` | the app's own windows on black | the window you pick in the portal's dialog |
+| Live input | XTest | RemoteDesktop portal |
+| Stop | Esc twice | a shortcut you confirm (Super+Esc) |
 
-Background mode needs a working stop monitor: without one (no XInput2, or a
-stop shortcut the compositor did not bind) only dry-run and guide run.
-Portal calls time out (10 s for a call, 120 s for a dialog answer).
-After the Wayland portal opens the stream, Freefall waits up to 5 seconds
-for the first usable PipeWire frame. If the portal omits the stream size
-or reports an empty size, Freefall uses the frame dimensions.
+Accessibility is AT-SPI. A full-screen dry run never connects to it. Acting modes refuse to run without a working way to stop.
 
-`--private NAME` matches /proc comm, the executable name, X11 WM_CLASS or the
-AT-SPI application name; two running instances are refused (use `pid:N`).
-The client sends `platform: "linux"` in session.create (the core derives it
-from the client name).
+`--private NAME` matches the process name, the executable, the X11 window class or the accessibility name. With two running instances use `pid:N`.
 
-What has run where:
+## Windows
 
-- macOS: every pure part (pixels and JPEG, window ownership, paint tracking,
-  the AT-SPI walk over a scripted bus, key maps, XInput2 mapping, portal
-  parsing, target resolution, the stop-monitor rule) is unit-tested;
-  `make check-linux` type-checks and clippy-checks all Linux code except the
-  `pipewire` module.
-- Real Linux (Ubuntu 24.04, Xvfb, throwaway machine): `scripts/e2e.sh`
-  passes, and `pw.rs` type-checks against libpipewire. The Wayland portals
-  at runtime have not run; the AppImage script has run there (see the PR).
-- Wayland Private mode: the portal does not say which process owns the
-  window the user picked, so the binding is the user's pick in the dialog.
+See [windows/README.md](windows/README.md): what each part does, and the MSI.
 
-The AppImage script remaps build paths in the binary (`--remap-path-prefix`),
-drops pip's `direct_url.json`, and fails if the home or repo path appears in
-the client, the brain or its metadata.
+## Build and test
 
-Dependencies are pinned exactly in `Cargo.toml` and fixed with checksums in
-`Cargo.lock`; build with `--locked`. Add one only pinned, with a reason.
-Linux: `x11rb` 0.13.2, `zbus` 5.13.2 (pure Rust), `jpeg-encoder` 0.6.1 (pure
-Rust, all OSes), `pipewire` 0.9.2 (optional, needs libpipewire-0.3 and clang).
+```
+make build-clients      release binaries in clients/target/release
+make test-clients       every Rust test, plus runs against the real brain
+make check-windows      type-check the Windows backends from any OS
+make check-linux        type-check the Linux backends from any OS
+make e2e-linux          Linux: real backends on a virtual display, then `freeflow run --live` with a stand-in model
+make appimage-linux     Linux x86_64: the AppImage, with the brain inside
+```
+
+Tests run on any OS: each OS seam in `core/src/backend.rs` has a fake that touches nothing. To try a client that way:
+
+```
+cargo run --manifest-path clients/Cargo.toml -p freeflow-linux -- --fake --text "show me a dry run"
+```
+
+## What has been run where
+
+- **Linux, X11** (Debian 12 in a container, Xvfb, openbox, picom, GTK 3): everything in `make e2e-linux`, including live clicks and typing and a confirmation; the app with a stand-in model and a stand-in microphone.
+- **Windows 11**: the app, its settings, its drawings, the voices, full-screen capture and previews with a local model. Live input, the confirmation dialog, the focus report and the MSI are compiled and covered by `windows/tests/e2e_windows.rs` and CI, and have not been tried on a desktop by hand.
+- **Wayland**: the portal code compiles and its parsing is tested. It has not run on a Wayland desktop.

@@ -41,6 +41,7 @@ pub enum PlannedEvent {
     MouseUp {
         button: Button,
     },
+    /// Notches of the wheel: `dy` > 0 scrolls down, `dx` > 0 right.
     Scroll {
         dx: i64,
         dy: i64,
@@ -177,6 +178,28 @@ impl Held {
     }
 }
 
+/// What one notch of the wheel moves a page by, in global points.
+const NOTCH: f64 = 100.0;
+const MAX_NOTCHES: f64 = 100.0;
+
+/// `scroll X Y DX DY` says how many pixels of the picture to move: whole
+/// notches, and at least one.
+fn notches(px: i64, scale: f64) -> i64 {
+    if px == 0 {
+        return 0;
+    }
+    let n = (px as f64 * scale / NOTCH).round();
+    let n = if n == 0.0 { px.signum() as f64 } else { n };
+    n.clamp(-MAX_NOTCHES, MAX_NOTCHES) as i64
+}
+
+/// What an app needs to notice that the pointer is over it.
+const HOVER_MS: u64 = 15;
+/// A drag a person could make: apps take a jump for a click, or miss it.
+const GRAB_MS: u64 = 50;
+const DRAG_STEPS: u32 = 8;
+const DRAG_STEP_MS: u64 = 12;
+
 /// Events for a pixel line. Element lines go through accessibility instead.
 pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     use PlannedEvent::*;
@@ -184,15 +207,35 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     let click = |button: Button, n: u32| (0..n).flat_map(move |_| [MouseDown { button }, MouseUp { button }]);
     Ok(match line {
         Line::Move { x, y } => vec![at(*x, *y)?],
-        Line::Click { x, y, button, count } => std::iter::once(at(*x, *y)?).chain(click(*button, *count)).collect(),
-        Line::Double { x, y } => std::iter::once(at(*x, *y)?).chain(click(Button::Left, 2)).collect(),
-        Line::Drag { x1, y1, x2, y2 } => vec![
-            at(*x1, *y1)?,
-            MouseDown { button: Button::Left },
-            at(*x2, *y2)?,
-            MouseUp { button: Button::Left },
-        ],
-        Line::Scroll { x, y, dx, dy } => vec![at(*x, *y)?, Scroll { dx: *dx, dy: *dy }],
+        Line::Click { x, y, button, count } => {
+            let over = [at(*x, *y)?, Sleep { ms: HOVER_MS }];
+            over.into_iter().chain(click(*button, *count)).collect()
+        }
+        Line::Double { x, y } => {
+            let over = [at(*x, *y)?, Sleep { ms: HOVER_MS }];
+            over.into_iter().chain(click(Button::Left, 2)).collect()
+        }
+        Line::Drag { x1, y1, x2, y2 } => {
+            let (a, b) = (map.to_global(*x1, *y1)?, map.to_global(*x2, *y2)?);
+            let mut out = vec![
+                MouseMove { x: a.0, y: a.1 },
+                Sleep { ms: HOVER_MS },
+                MouseDown { button: Button::Left },
+                Sleep { ms: GRAB_MS },
+            ];
+            for i in 1..=DRAG_STEPS {
+                let part = i as f64 / DRAG_STEPS as f64;
+                let (x, y) = (a.0 + (b.0 - a.0) * part, a.1 + (b.1 - a.1) * part);
+                out.extend([MouseMove { x, y }, Sleep { ms: DRAG_STEP_MS }]);
+            }
+            out.push(MouseUp { button: Button::Left });
+            out
+        }
+        Line::Scroll { x, y, dx, dy } => {
+            let [w, h] = map.frame.map(|v| v.max(1) as f64);
+            let (dx, dy) = (notches(*dx, map.region[2] / w), notches(*dy, map.region[3] / h));
+            vec![at(*x, *y)?, Sleep { ms: HOVER_MS }, Scroll { dx, dy }]
+        }
         Line::Type { text } => vec![Unicode { text: text.clone() }],
         Line::Press { keys } => keys
             .iter()
@@ -263,7 +306,7 @@ mod tests {
         let click = plan(&parse("click 640 360").unwrap(), &MAP).unwrap();
         assert_eq!(
             click.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            ["mouse_move 420.2 230.2", "mouse_down left", "mouse_up left"]
+            ["mouse_move 420.2 230.2", "sleep 15", "mouse_down left", "mouse_up left"]
         );
         let combo = plan(&parse("press cmd+shift+t").unwrap(), &MAP).unwrap();
         assert_eq!(
@@ -281,6 +324,33 @@ mod tests {
         let typed = plan(&parse(r#"type "secret words""#).unwrap(), &MAP).unwrap();
         assert_eq!(typed[0].to_string(), "unicode 12 chars");
         assert!(plan(&parse("click 5000 5").unwrap(), &MAP).is_err());
+    }
+
+    #[test]
+    fn scrolling_counts_notches_of_the_wheel() {
+        // 2.5 screen pixels for each one in the picture.
+        let map = Mapping {
+            region: [0.0, 0.0, 1920.0, 1080.0],
+            frame: [768, 432],
+        };
+        let scroll = |line: &str| match plan(&parse(line).unwrap(), &map).unwrap().pop() {
+            Some(PlannedEvent::Scroll { dx, dy }) => (dx, dy),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(scroll("scroll 384 206 0 300"), (0, 8));
+        assert_eq!(scroll("scroll 384 206 0 -120"), (0, -3));
+        assert_eq!(scroll("scroll 384 206 5 -1"), (1, -1), "never nothing");
+        assert_eq!(scroll("scroll 384 206 0 2000000000"), (0, 100));
+    }
+
+    #[test]
+    fn a_drag_goes_there_step_by_step() {
+        let drag = plan(&parse("drag 10 10 810 410").unwrap(), &MAP).unwrap();
+        let moves = drag.iter().filter(|e| matches!(e, PlannedEvent::MouseMove { .. }));
+        assert_eq!(moves.count(), 9);
+        let end = MAP.to_global(810, 410).unwrap();
+        assert!(drag.contains(&PlannedEvent::MouseMove { x: end.0, y: end.1 }));
+        assert_eq!(drag.last(), Some(&PlannedEvent::MouseUp { button: Button::Left }));
     }
 
     #[test]

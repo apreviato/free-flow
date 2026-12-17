@@ -3,6 +3,8 @@
 //! the target's own window captures on black, nothing else), downscaling,
 //! and the 24-bit BGR rows the JPEG encoder takes.
 
+use freeflow_client_core::scale;
+
 /// Packed 8-bit BGRA, `width * 4` bytes per row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bgra {
@@ -10,10 +12,6 @@ pub struct Bgra {
     pub height: u32,
     pub data: Vec<u8>,
 }
-
-/// Frames wider than this are scaled down before encoding (the brain refuses
-/// frames over 16 MP, and models see less detail than this anyway).
-pub const MAX_WIDTH: u32 = 1920;
 
 /// Whether a captured frame's content size has pixels to read. Windows
 /// Graphics Capture sends 0x0 (or negative) sizes while a window is
@@ -44,6 +42,7 @@ impl Bgra {
         Ok(Bgra { width, height, data })
     }
 
+    #[cfg(test)]
     fn px(&self, x: u32, y: u32) -> &[u8] {
         let i = (y as usize * self.width as usize + x as usize) * 4;
         &self.data[i..i + 4]
@@ -129,40 +128,11 @@ pub fn composite(region: [f64; 4], layers: &[Layer]) -> Bgra {
     out
 }
 
-/// Scale down to at most `max_width` wide (box filter), keeping the aspect.
-pub fn downscale(src: Bgra, max_width: u32) -> Bgra {
-    if src.width <= max_width {
-        return src;
-    }
-    let w = max_width;
-    let h = ((src.height as u64 * w as u64) / src.width as u64).max(1) as u32;
-    let mut data = vec![0u8; w as usize * h as usize * 4];
-    for y in 0..h {
-        let y0 = y as u64 * src.height as u64 / h as u64;
-        let y1 = ((y as u64 + 1) * src.height as u64 / h as u64).max(y0 + 1);
-        for x in 0..w {
-            let x0 = x as u64 * src.width as u64 / w as u64;
-            let x1 = ((x as u64 + 1) * src.width as u64 / w as u64).max(x0 + 1);
-            let mut acc = [0u64; 4];
-            for sy in y0..y1 {
-                for sx in x0..x1 {
-                    let p = src.px(sx as u32, sy as u32);
-                    for c in 0..4 {
-                        acc[c] += p[c] as u64;
-                    }
-                }
-            }
-            let n = (y1 - y0) * (x1 - x0);
-            let i = (y as usize * w as usize + x as usize) * 4;
-            for c in 0..4 {
-                data[i + c] = (acc[c] / n) as u8;
-            }
-        }
-    }
-    Bgra {
-        width: w,
-        height: h,
-        data,
+/// Scale down until the long edge is at most `max_edge`, keeping the aspect.
+pub fn downscale(src: Bgra, max_edge: u32) -> Bgra {
+    match scale::shrink(&src.data, src.width, src.height, 4, max_edge) {
+        Some((data, width, height)) => Bgra { width, height, data },
+        None => src,
     }
 }
 

@@ -1,15 +1,20 @@
 #!/bin/sh
-# From a fresh clone to a working Freefall.app in one command.
+# From a source folder to a working FreeFlow on macOS or Linux, in one command
+# (Windows: scripts/install.ps1).
 #
-#   scripts/install.sh            Python brain in .venv + Freefall.app (release build)
+#   scripts/install.sh            Python brain in .venv + the desktop client:
+#                                 FreeFlow.app on macOS; freeflow-app and
+#                                 freeflow-linux on Linux, with a menu entry
 #   scripts/install.sh --debug    faster debug build of the app
-#   scripts/install.sh --brain    only the Python brain (no Swift build)
-#   scripts/install.sh --open     open Freefall.app when done
+#   scripts/install.sh --brain    only the Python brain
+#   scripts/install.sh --open     open FreeFlow.app when done
 #
-# Needs macOS 14+, the Command Line Tools (Swift 6) and Python 3.11+ (or uv,
-# which fetches Python for you). Installs pinned dependencies only, into
-# .venv inside this folder. Writes one small file that tells the app where
-# its brain lives: ~/Library/Application Support/Freefall/brain.json.
+# macOS needs macOS 14+ and the Command Line Tools (Swift 6); Linux needs Rust
+# (rustup.rs), libxkbcommon-x11 to run the app on X11 and, for Wayland, the
+# libpipewire-0.3 headers and clang. Both need
+# Python 3.11+ (or uv, which fetches Python for you). Installs pinned dependencies only, into
+# .venv inside this folder. On macOS it writes one small file that tells the app where
+# its brain lives: ~/Library/Application Support/FreeFlow/brain.json.
 # Nothing is installed system-wide and no key is asked for here.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,10 +24,10 @@ APP_BUILD=1
 OPEN=0
 for arg in "$@"; do
   case "$arg" in
-    --debug) FREEFALL_CONFIG=debug; export FREEFALL_CONFIG ;;
+    --debug) FREEFLOW_CONFIG=debug; export FREEFLOW_CONFIG ;;
     --brain) APP_BUILD=0 ;;
     --open) OPEN=1 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg (see --help)"; exit 2 ;;
   esac
 done
@@ -31,9 +36,15 @@ step() { printf '\n==> %s\n' "$1"; }
 fail() { printf '\nerror: %s\n' "$1" >&2; exit 1; }
 START=$(date +%s)
 
-[ "$(uname -s)" = Darwin ] || fail "Freefall runs on macOS only."
-MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
-[ "$MACOS_MAJOR" -ge 14 ] || fail "Freefall needs macOS 14 or newer (this Mac has $(sw_vers -productVersion))."
+OS="$(uname -s)"
+case "$OS" in
+  Darwin)
+    MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
+    [ "$MACOS_MAJOR" -ge 14 ] || fail "FreeFlow needs macOS 14 or newer (this Mac has $(sw_vers -productVersion))."
+    ;;
+  Linux) ;;
+  *) fail "this script is for macOS and Linux; on Windows run scripts/install.ps1" ;;
+esac
 
 # ---------------------------------------------------------------- Python brain
 step "Python brain (.venv)"
@@ -64,20 +75,58 @@ echo "    $("$VENV/bin/python" --version) at $VENV"
 # On-device speech (the local-stt extra, pinned in pyproject.toml) is installed
 # here when this Python has its wheels (3.12 or 3.13). Nothing installs Python
 # packages later: Settings > Voice only downloads the model files.
-TARGET="$ROOT"
+TARGET="$ROOT[voice]"
 if "$VENV/bin/python" -c 'import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 14) else 1)' 2>/dev/null; then
-  TARGET="$ROOT[local-stt]"
+  TARGET="$ROOT[voice,local-stt]"
 fi
 if [ -n "$UV" ]; then
   "$UV" pip install --quiet --python "$VENV/bin/python" -e "$TARGET"
 else
   "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -e "$TARGET"
 fi
-"$VENV/bin/python" -m freefall.cli --version >/dev/null || fail "the brain did not import; see the pip output above"
+"$VENV/bin/python" -m freeflow.cli --version >/dev/null || fail "the brain did not import; see the pip output above"
 echo "    brain installed (pinned dependencies)"
 
+if [ "$OS" = Linux ]; then
+  if [ "$APP_BUILD" = 1 ]; then
+    step "Desktop app and client (Rust)"
+    command -v cargo >/dev/null 2>&1 || fail "Rust is missing: install it from https://rustup.rs, or use the AppImage"
+    FEATURES=""
+    if pkg-config --exists libpipewire-0.3 2>/dev/null; then
+      FEATURES="--features pipewire"
+    else
+      echo "    without libpipewire-0.3 headers this build works on X11 only"
+    fi
+    # shellcheck disable=SC2086
+    cargo build --locked --release --manifest-path "$ROOT/clients/Cargo.toml" -p freeflow-linux $FEATURES
+    cargo build --locked --release --manifest-path "$ROOT/clients/Cargo.toml" -p freeflow-app
+    # Where the app and `freeflow run` look first, whatever CARGO_TARGET_DIR says.
+    for name in freeflow-linux freeflow-app; do
+      install -m 0755 "${CARGO_TARGET_DIR:-$ROOT/clients/target}/release/$name" "$VENV/bin/$name"
+    done
+    # The entry in the applications menu, for this user.
+    DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+    mkdir -p "$DATA/applications" "$DATA/icons/hicolor/scalable/apps"
+    install -m 0644 "$ROOT/clients/linux/packaging/freeflow.svg" "$DATA/icons/hicolor/scalable/apps/freeflow.svg"
+    # In a desktop file's quoted Exec, \ " ` $ are escaped and % is doubled.
+    EXEC=$(printf '%s' "$VENV/bin/freeflow-app" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')
+    while IFS= read -r line; do
+      case "$line" in Exec=*) printf 'Exec="%s"\n' "$EXEC" ;; *) printf '%s\n' "$line" ;; esac
+    done <"$ROOT/clients/linux/packaging/freeflow.desktop" >"$DATA/applications/freeflow.desktop"
+    if [ -x /sbin/ldconfig ] && ! /sbin/ldconfig -p | grep -q 'libxkbcommon-x11\.so\.0'; then
+      echo "    the app needs libxkbcommon-x11 on X11 (Debian and Ubuntu: sudo apt install libxkbcommon-x11-0)"
+    fi
+  fi
+  step "Ready in $(($(date +%s) - START)) s"
+  [ "$APP_BUILD" = 0 ] || echo "    FreeFlow in the applications menu            the app: type or say a task"
+  echo "    .venv/bin/freeflow setup                     choose or download a local model"
+  echo "    .venv/bin/freeflow run --text \"...\"          show what it would do"
+  echo "    .venv/bin/freeflow run --live --text \"...\"   do it"
+  exit 0
+fi
+
 # Tell the app where its brain is. Paths only, never keys.
-SUPPORT="$HOME/Library/Application Support/Freefall"
+SUPPORT="$HOME/Library/Application Support/FreeFlow"
 mkdir -p "$SUPPORT"
 "$VENV/bin/python" -c 'import json, sys; json.dump({"python": sys.argv[1], "root": sys.argv[2]}, open(sys.argv[3], "w"), indent=2)' \
   "$VENV/bin/python" "$ROOT" "$SUPPORT/brain.json"
@@ -85,7 +134,7 @@ echo "    recorded in $SUPPORT/brain.json"
 
 # ---------------------------------------------------------------- Swift app
 if [ "$APP_BUILD" = 1 ]; then
-  step "Freefall.app (Swift)"
+  step "FreeFlow.app (Swift)"
   command -v swift >/dev/null 2>&1 || fail "Swift is missing. Install the Command Line Tools: xcode-select --install"
   SWIFT_VERSION=$(swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\)\..*/\1/p' | head -1)
   [ "${SWIFT_VERSION:-0}" -ge 6 ] || fail "Swift 6 or newer is needed (found: $(swift --version 2>&1 | head -1)). Update the Command Line Tools."
@@ -96,10 +145,10 @@ fi
 END=$(date +%s)
 step "Ready in $((END - START)) s"
 if [ "$APP_BUILD" = 1 ]; then
-  echo "    open app/build/Freefall.app     the app starts its brain by itself"
+  echo "    open app/build/FreeFlow.app     the app starts its brain by itself"
 fi
 echo "    make doctor                     check permissions and keys, with fixes in plain words"
 echo "    make brain                      run the brain by hand (for the CLI or another client)"
 if [ "$OPEN" = 1 ] && [ "$APP_BUILD" = 1 ]; then
-  open "$ROOT/app/build/Freefall.app"
+  open "$ROOT/app/build/FreeFlow.app"
 fi

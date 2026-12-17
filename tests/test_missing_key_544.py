@@ -2,7 +2,7 @@
 
 Typed and spoken requests get error `missing_key` with "No key for <provider>." in the
 first 40 characters the Mac overlay shows; doctor reports it as FAIL and as a fix, for
-the terminal's model and for the model picked in Freefall.app.
+the terminal's model and for the model picked in FreeFlow.app.
 """
 
 import asyncio
@@ -12,9 +12,11 @@ from types import SimpleNamespace
 import pytest
 from test_firstrun import ALL_OK, _clear_keys, _send, _session
 
-from freefall.audio.stt import make_stt, missing_key
-from freefall.cli import _voice_start, doctor_fixes, selected_key_report
-from freefall.config import Config
+from freeflow.audio.stt import make_stt, missing_key
+from freeflow.cli import _voice_start, doctor_fixes, selected_key_report
+from freeflow.config import Config
+from freeflow.server import dispatch
+from freeflow.server.dispatch import MissingKey
 
 SPEECH = b"\x00\x10\x00\xf0" * 80
 
@@ -28,6 +30,15 @@ async def _next_error(ws):
                 return ev["data"]
 
 
+def test_the_fix_fits_the_mac_overlay_and_names_no_settings_window_elsewhere(monkeypatch):
+    monkeypatch.setattr(dispatch, "sys", SimpleNamespace(platform="darwin"))
+    mac = str(MissingKey("openrouter", "OPENROUTER_API_KEY"))
+    assert mac[:40] == "No key for OpenRouter. Add it in Setting" and "OPENROUTER_API_KEY" in mac
+    for platform in ("win32", "linux"):
+        monkeypatch.setattr(dispatch, "sys", SimpleNamespace(platform=platform))
+        assert str(MissingKey("openrouter", "K")) == "No key for OpenRouter. Set K, then restart."
+
+
 def test_typed_request_without_key_says_no_key_for_the_provider(monkeypatch):
     _clear_keys(monkeypatch)
 
@@ -39,8 +50,7 @@ def test_typed_request_without_key_says_no_key_for_the_provider(monkeypatch):
             await _send(ws, "input.text.append", text="open the Downloads folder in Finder")
             err = await _next_error(ws)
             assert err["code"] == "missing_key"
-            assert err["message"][:40] == "No key for OpenRouter. Add it in Setting"
-            assert "OPENROUTER_API_KEY" in err["message"]
+            assert err["message"] == str(MissingKey("openrouter", "OPENROUTER_API_KEY"))
             assert s.job is None and s.tasks.list() == []
 
     asyncio.run(run())
@@ -57,7 +67,7 @@ def test_spoken_request_without_key_says_no_key_not_speech_failure(monkeypatch):
             err = await _next_error(ws)
             assert err == {
                 "code": "missing_key",
-                "message": "No key for Anthropic. Add it in Settings > Models, or set ANTHROPIC_API_KEY.",
+                "message": str(MissingKey("anthropic", "ANTHROPIC_API_KEY")),
             }
             assert s.job is None
 
@@ -90,7 +100,7 @@ def test_doctor_says_the_terminal_fix_does_not_apply_to_the_app(monkeypatch):
     cfg = Config(provider="openrouter:google/gemini-3.1-flash-lite", decider="local")
     fixes = doctor_fixes(ALL_OK, set(), {"ollama"}, cfg, app=("Local", None))
     assert len(fixes) == 1
-    assert fixes[0].endswith("This is only for a brain you start in this terminal: Freefall.app uses Local.")
+    assert fixes[0].endswith("This is only for a brain you start in this terminal: FreeFlow.app uses Local.")
     # Same provider in the app and here: the fix applies to both, no note.
     fixes = doctor_fixes(ALL_OK, set(), {"ollama"}, cfg, app=("OpenRouter", False))
     assert "only for a brain you start in this terminal" not in fixes[0]
@@ -104,10 +114,10 @@ def test_doctor_fails_when_the_app_model_has_no_saved_key(monkeypatch):
     assert doctor_fixes(ALL_OK, {"openrouter"}, set(), cfg, app=("Anthropic", True)) == []
     fixes = doctor_fixes(ALL_OK, {"openrouter"}, set(), cfg, app=("Anthropic", False))
     assert len(fixes) == 1
-    assert "Freefall.app uses Anthropic, which needs ANTHROPIC_API_KEY, but none is saved" in fixes[0]
+    assert "FreeFlow.app uses Anthropic, which needs ANTHROPIC_API_KEY, but none is saved" in fixes[0]
     assert "pick Local" in fixes[0]
     line = selected_key_report(cfg, "Anthropic", False)[1]
-    assert line.startswith("FAIL: Freefall.app uses Anthropic")
+    assert line.startswith("FAIL: FreeFlow.app uses Anthropic")
     # Keyless app models are never a fix.
     assert doctor_fixes(ALL_OK, {"openrouter"}, set(), cfg, app=("Local", None)) == []
 

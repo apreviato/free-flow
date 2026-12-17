@@ -9,9 +9,10 @@
 //! path. Posted messages do not change the keyboard state, so shortcuts with
 //! modifiers (ctrl+s) are refused here: they need drive mode.
 
-use freefall_client_core::lines::Button;
-use freefall_client_core::plan::PlannedEvent;
+use freeflow_client_core::lines::Button;
+use freeflow_client_core::plan::PlannedEvent;
 
+use crate::hooks::WM_MOUSEMOVE;
 use crate::keys::{self, Vk};
 
 pub const WM_KEYDOWN: u32 = 0x0100;
@@ -72,7 +73,17 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
     let mut buttons = 0usize;
     for e in events {
         match e {
-            PlannedEvent::MouseMove { x, y } => at = Some((*x, *y)),
+            PlannedEvent::MouseMove { x, y } => {
+                at = Some((*x, *y));
+                if buttons != 0 {
+                    out.push(Msg::Mouse {
+                        msg: WM_MOUSEMOVE,
+                        x: *x,
+                        y: *y,
+                        wparam: buttons,
+                    });
+                }
+            }
             PlannedEvent::MouseDown { button } | PlannedEvent::MouseUp { button } => {
                 let (x, y) = at.ok_or("bad_command: no point for the click")?;
                 let (down, up, mk) = button_msgs(*button);
@@ -93,12 +104,13 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
             PlannedEvent::Scroll { dx, dy } => {
                 let (x, y) = at.ok_or("bad_command: no point for the scroll")?;
                 // Same signs as drive mode's SendInput records (keys::records).
-                for (msg, lines) in [(WM_MOUSEWHEEL, *dy), (WM_MOUSEHWHEEL, -*dx)] {
+                for (msg, lines) in [(WM_MOUSEWHEEL, -*dy), (WM_MOUSEHWHEEL, *dx)] {
                     if lines == 0 {
                         continue;
                     }
                     let delta = lines * keys::WHEEL_DELTA;
-                    let delta = i16::try_from(delta).map_err(|_| "scroll distance exceeds the Windows wheel range")?;
+                    let delta = i16::try_from(delta)
+                        .map_err(|_| "bad_command: scroll distance exceeds the Windows wheel range")?;
                     out.push(Msg::Wheel { msg, x, y, delta });
                 }
             }
@@ -239,13 +251,13 @@ mod tests {
                     msg: WM_MOUSEWHEEL,
                     x: 1.0,
                     y: 2.0,
-                    delta: -240
+                    delta: 240
                 },
                 Msg::Wheel {
                     msg: WM_MOUSEHWHEEL,
                     x: 1.0,
                     y: 2.0,
-                    delta: -120
+                    delta: 120
                 },
             ]
         );
@@ -256,7 +268,7 @@ mod tests {
             keys::Record::Mouse {
                 dx: 0,
                 dy: 0,
-                data: -240,
+                data: 240,
                 flags: keys::MOUSEEVENTF_WHEEL
             }
         );
@@ -265,7 +277,7 @@ mod tests {
             keys::Record::Mouse {
                 dx: 0,
                 dy: 0,
-                data: -120,
+                data: 120,
                 flags: keys::MOUSEEVENTF_HWHEEL
             }
         );

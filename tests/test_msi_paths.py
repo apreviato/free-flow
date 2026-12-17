@@ -18,9 +18,10 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     script = root / SCRIPT
     script.parent.mkdir(parents=True)
     shutil.copyfile(Path(__file__).resolve().parents[1] / SCRIPT, script)
-    exe = root / "clients/target/release/freefall-windows.exe"
+    exe = root / "clients/target/release/freeflow-windows.exe"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"fixture")
+    exe.with_name("freeflow-app.exe").write_bytes(b"app")
     stage = script.parent / "out/stage"
     stage.mkdir(parents=True)
     stale = stage / "stale.txt"
@@ -30,8 +31,8 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     $ErrorActionPreference = 'Stop'
     function cargo {
         $global:LASTEXITCODE = 0
-        $exe = Join-Path $env:CHECKOUT 'clients\target\release\freefall-windows.exe'
-        @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-windows' }; executable = $exe } |
+        $exe = Join-Path $env:CHECKOUT 'clients\target\release\freeflow-windows.exe'
+        @{ reason = 'compiler-artifact'; target = @{ name = 'freeflow-windows' }; executable = $exe } |
             ConvertTo-Json -Compress
     }
     function Invoke-WebRequest { throw 'stopped before download' }
@@ -53,3 +54,4 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     )
     assert not stale.exists()
     assert (stage / "bin" / exe.name).read_bytes() == b"fixture"
+    assert (stage / "bin" / "freeflow-app.exe").read_bytes() == b"app"

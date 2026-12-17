@@ -21,9 +21,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from freefall.audio import write_wav
-from freefall.audio.local_speech import LocalSpeechError
-from freefall.audio.stt import (
+from freeflow.audio import write_wav
+from freeflow.audio.local_speech import LocalSpeechError
+from freeflow.audio.stt import (
     LocalURLError,
     LocalWhisper,
     OpenAITranscription,
@@ -31,14 +31,15 @@ from freefall.audio.stt import (
     loopback_url,
     make_stt,
     normalize_language,
+    normalize_languages,
     probe_local,
     voice_stays_local,
 )
-from freefall.brain.prompt import system_prompt
-from freefall.cli import build_parser, main, serve_notes, voice_check
-from freefall.config import Config
-from freefall.decide.local import LocalDecider, risk_level
-from freefall.decide import base as dq
+from freeflow.brain.prompt import system_prompt
+from freeflow.cli import build_parser, main, serve_notes, voice_check
+from freeflow.config import Config
+from freeflow.decide.local import LocalDecider, risk_level
+from freeflow.decide import base as dq
 
 SPANISH = "Abre una pestaña nueva."
 # How a connection to a closed loopback port fails: refused, or timed out on Windows.
@@ -159,7 +160,7 @@ class FakeWhisper:
 @pytest.fixture
 def whisper(monkeypatch):
     fake = FakeWhisper()
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", fake.url)
+    monkeypatch.setenv("FREEFLOW_WHISPER_LOCAL_BASE_URL", fake.url)
     yield fake
     fake.close()
 
@@ -190,6 +191,17 @@ def test_language_codes_normalize_and_reject_junk():
     assert normalize_language("ES") == "es" and normalize_language("pt-BR") == "pt"
     assert normalize_language("pt_BR") == "pt" and normalize_language("zh-Hans") == "zh"
     assert language_name("es") == "Spanish" and language_name("hi") == "Hindi"
+    assert language_name("pt, it, en") == "Portuguese, Italian or English" and language_name("") == ""
+
+
+def test_several_languages_can_be_spoken():
+    assert normalize_languages("pt-BR, it;EN it") == ("pt", "it", "en") and normalize_languages("auto") == ()
+    with pytest.raises(ValueError):
+        normalize_languages("pt, 1")
+    several = Config(stt="openai:gpt-4o-mini-transcribe", stt_language="pt, it")
+    assert "language" not in make_stt(several.stt, several).form(), "the service takes one code or finds it"
+    assert "Portuguese or Italian" in make_stt("gemini:gemini-3.5-flash-lite", several).prompt
+    assert make_stt("parakeet:v3", several).languages == ("pt", "it")
     for bad in ("--provider", "español", "e", "es es", "12"):
         with pytest.raises(ValueError):
             normalize_language(bad)
@@ -230,19 +242,19 @@ def test_local_stt_url_must_be_loopback():
 
 
 def test_cleartext_override_never_lets_local_stt_leave_the_mac(monkeypatch):
-    """FREEFALL_ALLOW_CLEARTEXT_BASE_URL relaxes the general provider URL
-    check; voice that stays on this Mac keeps its own loopback-only rule."""
-    monkeypatch.setenv("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", "1")
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", "http://192.168.1.20:8178/v1")
+    """FREEFLOW_ALLOW_CLEARTEXT_BASE_URL relaxes the general provider URL
+    check; voice that stays on this computer keeps its own loopback-only rule."""
+    monkeypatch.setenv("FREEFLOW_ALLOW_CLEARTEXT_BASE_URL", "1")
+    monkeypatch.setenv("FREEFLOW_WHISPER_LOCAL_BASE_URL", "http://192.168.1.20:8178/v1")
     cfg = Config(stt="whisper-local")
     with pytest.raises(LocalURLError, match="must listen on 127.0.0.1"):
         make_stt(cfg.stt, cfg)
     line, fix = voice_check(cfg)
-    assert line.endswith("language auto") and "REFUSED" in line and "not on this Mac" in fix
+    assert line.endswith("language auto") and "REFUSED" in line and "not on this computer" in fix
 
 
 def test_run_with_a_remote_local_stt_url_exits_with_a_plain_message(tmp_path, monkeypatch):
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", "http://203.0.113.7:8178/v1")
+    monkeypatch.setenv("FREEFLOW_WHISPER_LOCAL_BASE_URL", "http://203.0.113.7:8178/v1")
     _fake_capture(monkeypatch)
     conf = tmp_path / "c.toml"
     conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n')
@@ -273,7 +285,8 @@ def test_whisper_local_is_the_default_loopback_spec():
     assert isinstance(stt, LocalWhisper) and stt.name == "whisper-local:whisper-1"
     assert stt.base_url == "http://127.0.0.1:8178/v1" and stt.language == "es"
     assert make_stt("whisper-local:Systran/faster-whisper-small", cfg).model == "Systran/faster-whisper-small"
-    assert voice_stays_local(cfg) and not voice_stays_local(Config())
+    assert voice_stays_local(cfg) and voice_stays_local(Config())
+    assert not voice_stays_local(Config(stt="openai:gpt-4o-mini-transcribe"))
     for spec in ("parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"):
         assert voice_stays_local(Config(stt=spec)), spec
 
@@ -298,7 +311,7 @@ def test_local_transcription_sends_language_and_16k_audio_and_no_key(offline, wh
 def test_local_transcription_refuses_redirects(offline, monkeypatch):
     target = FakeWhisper()
     bounce = FakeWhisper(status=307, location=target.url + "/audio/transcriptions")
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", bounce.url)
+    monkeypatch.setenv("FREEFLOW_WHISPER_LOCAL_BASE_URL", bounce.url)
     try:
         cfg = Config(stt="whisper-local")
         with pytest.raises(LocalSpeechError, match="redirect"):
@@ -313,18 +326,18 @@ def test_local_transcription_says_what_to_do_when_no_server_runs(offline, monkey
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]  # closed again: nothing listens there
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", f"http://127.0.0.1:{port}/v1")
+    monkeypatch.setenv("FREEFLOW_WHISPER_LOCAL_BASE_URL", f"http://127.0.0.1:{port}/v1")
     cfg = Config(stt="whisper-local")
     with pytest.raises(LocalSpeechError, match="No local Whisper server") as exc:
         asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
     assert str(exc.value) == "No local Whisper server. See Settings."
-    assert "the README section Voice that stays on your Mac" in exc.value.detail
+    assert "docs/local-models.md" in exc.value.detail
     assert "Cannot transcribe" not in exc.value.detail
 
 
 def test_local_whisper_http_error_is_user_facing_and_scrubbed(offline, monkeypatch):
     fake = FakeWhisper(status=503, text="secret-upstream-detail")
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", fake.url)
+    monkeypatch.setenv("FREEFLOW_WHISPER_LOCAL_BASE_URL", fake.url)
     try:
         cfg = Config(stt="whisper-local")
         with pytest.raises(LocalSpeechError, match="Local Whisper error") as exc:
@@ -342,7 +355,7 @@ def test_no_server_message_names_only_the_loopback_host_and_port(offline, monkey
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]  # closed again: nothing listens there
     url = f"http://127.0.0.1:{port}/someone/v1?token=sk-local-0000"
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", url)
+    monkeypatch.setenv("FREEFLOW_WHISPER_LOCAL_BASE_URL", url)
     cfg = Config(stt="whisper-local")
     with pytest.raises(LocalSpeechError) as exc:
         asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
@@ -357,7 +370,7 @@ def test_redirect_message_does_not_claim_nothing_was_sent(offline, monkeypatch):
     redirect is refused."""
     target = FakeWhisper()
     bounce = FakeWhisper(status=307, location=target.url + "/audio/transcriptions")
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", bounce.url)
+    monkeypatch.setenv("FREEFLOW_WHISPER_LOCAL_BASE_URL", bounce.url)
     try:
         cfg = Config(stt="whisper-local")
         with pytest.raises(LocalSpeechError) as exc:
@@ -373,7 +386,7 @@ def test_redirect_message_does_not_claim_nothing_was_sent(offline, monkeypatch):
 @pytest.mark.parametrize("raw", [b"not json", b'["a list"]', b'{"text": 7}'])
 def test_unreadable_local_answer_is_a_plain_user_message(offline, monkeypatch, raw):
     fake = FakeWhisper(raw=raw)
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", fake.url)
+    monkeypatch.setenv("FREEFLOW_WHISPER_LOCAL_BASE_URL", fake.url)
     try:
         cfg = Config(stt="whisper-local")
         with pytest.raises(LocalSpeechError, match="^Local Whisper answer unreadable.$"):
@@ -396,7 +409,7 @@ def test_cloud_transcription_gets_the_language_too(monkeypatch):
         urls.append(base_url)
         return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
-    monkeypatch.setattr("freefall.audio.stt.client", fake_client)
+    monkeypatch.setattr("freeflow.audio.stt.client", fake_client)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-0000000000000000")
     cfg = Config(stt="openai:gpt-4o-mini-transcribe", stt_language="pt-BR")
     cfg.stt_language = normalize_language(cfg.stt_language)
@@ -409,7 +422,7 @@ def test_cloud_transcription_gets_the_language_too(monkeypatch):
 
 
 def test_gemini_transcription_names_the_language_in_its_prompt():
-    from freefall.audio.stt import GeminiTranscription
+    from freeflow.audio.stt import GeminiTranscription
 
     es = make_stt("gemini:gemini-3.5-flash-lite", Config(stt_language="es"))
     assert isinstance(es, GeminiTranscription) and es.prompt.startswith("The speaker uses Spanish.")
@@ -420,7 +433,7 @@ def test_gemini_transcription_names_the_language_in_its_prompt():
 def test_doctor_says_whether_the_local_server_answers(offline, whisper):
     cfg = Config(stt="whisper-local", stt_language="es")
     line, fix = voice_check(cfg)
-    assert "audio stays on this Mac" in line and f"answers at {whisper.url}" in line and "Spanish" in line
+    assert "audio stays on this computer" in line and f"answers at {whisper.url}" in line and "Spanish" in line
     assert fix is None
     assert [r["path"] for r in whisper.requests] == ["/v1/models"]  # a GET, no audio sent
 
@@ -435,7 +448,7 @@ def test_doctor_says_whether_the_local_server_answers(offline, whisper):
 
 
 def test_doctor_prints_the_voice_line(offline, whisper, capsys, monkeypatch):
-    import freefall.cli as cli
+    import freeflow.cli as cli
 
     monkeypatch.setattr(cli, "_perm_checks", lambda: [])
     monkeypatch.setattr(cli, "app_selection", lambda: (None, None))
@@ -445,11 +458,11 @@ def test_doctor_prints_the_voice_line(offline, whisper, capsys, monkeypatch):
     monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])
     assert main(["doctor", "--stt", "whisper-local", "--stt-language", "es"]) == 0
     out = capsys.readouterr().out
-    assert "Voice (speech-to-text): whisper-local, audio stays on this Mac: answers at" in out
+    assert "Voice (speech-to-text): whisper-local, audio stays on this computer: answers at" in out
 
 
 def test_doctor_checks_on_device_stt_models(monkeypatch):
-    from freefall.audio import local_speech
+    from freeflow.audio import local_speech
 
     monkeypatch.setattr(local_speech, "problem", lambda spec: f"The speech model {spec} is not downloaded.")
     line, fix = voice_check(Config(stt="parakeet:v3"))
@@ -506,7 +519,7 @@ def test_offline_decider_hears_requests_and_risk_in_other_languages():
 def _fake_capture(monkeypatch):
     from PIL import Image
 
-    from freefall.types import DisplayGeometry
+    from freeflow.types import DisplayGeometry
 
     class Backend:
         name = "test"
@@ -515,19 +528,19 @@ def _fake_capture(monkeypatch):
             return Image.new("RGB", (320, 200), "white")
 
     display = DisplayGeometry(1, 0, 0, 320, 200, 1.0)
-    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *a, **k: Backend())
-    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda *a, **k: display)
-    monkeypatch.setattr("freefall.capture.displays.cursor_position", lambda: (10.0, 10.0))
+    monkeypatch.setattr("freeflow.capture.backends.make_backend", lambda *a, **k: Backend())
+    monkeypatch.setattr("freeflow.capture.displays.pick_display", lambda *a, **k: display)
+    monkeypatch.setattr("freeflow.capture.displays.cursor_position", lambda: (10.0, 10.0))
 
 
 def test_voice_file_with_whisper_local_runs_offline(offline, whisper, tmp_path, monkeypatch, capsys):
-    """Done check 1: networking to anything but loopback blocked, `freefall run
+    """Done check 1: networking to anything but loopback blocked, `freeflow run
     --voice-file` with the local speech-to-text spec transcribes a `say` WAV."""
     wav = say_wav("Open a new tab", tmp_path / "request.wav")
     whisper.text = "Open a new tab."
     script = tmp_path / "script.txt"
     script.write_text('press cmd+t\ndone "opened a new tab"\n')
-    monkeypatch.setenv("FREEFALL_FAKE_SCRIPT_FILE", str(script))
+    monkeypatch.setenv("FREEFLOW_FAKE_SCRIPT_FILE", str(script))
     conf = tmp_path / "c.toml"
     conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n')
     _fake_capture(monkeypatch)
@@ -565,12 +578,12 @@ def test_spanish_request_drives_a_dry_run_session_through_the_scripted_model(off
     from websockets.asyncio.client import connect
     from websockets.asyncio.server import serve
 
-    from freefall.audio import read_wav
-    from freefall.providers.fake import FakeProvider
-    from freefall.server import Hub
+    from freeflow.audio import read_wav
+    from freeflow.providers.fake import FakeProvider
+    from freeflow.server import Hub
     from PIL import Image
 
-    from freefall.server.session import HEADER
+    from freeflow.server.session import HEADER
 
     async def send(ws, kind, **data):
         await ws.send(json.dumps(dict(type=kind, data=data)))
@@ -584,7 +597,7 @@ def test_spanish_request_drives_a_dry_run_session_through_the_scripted_model(off
     pcm, rate = read_wav(wav)
     assert rate == 24000 and len(pcm) / 2 / rate > 0.8
     planner = FakeProvider("scripted", 'press cmd+t\ndone "abrí una pestaña nueva"\n')
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("freeflow.server.session.get_provider", lambda *_: planner)
     hub = Hub(Config(provider="fake:scripted", decider="local", stt="whisper-local", stt_language="es"))
 
     async def run():
@@ -626,7 +639,7 @@ def test_spanish_request_drives_a_dry_run_session_through_the_scripted_model(off
 
 
 def test_live_mode_is_refused_while_voice_stays_on_the_mac():
-    from freefall.server.session import Session
+    from freeflow.server.session import Session
 
     class WS:
         sent = []
@@ -636,7 +649,7 @@ def test_live_mode_is_refused_while_voice_stays_on_the_mac():
 
     async def run():
         s = Session(Config(stt="whisper-local", live_provider="gemini-live:gemini-4-live"), ws=WS())
-        with pytest.raises(ValueError, match="voice stays on this Mac"):
+        with pytest.raises(ValueError, match="voice stays on this computer"):
             await s.live_start()
         assert s.live is None
         return WS.sent
@@ -649,7 +662,7 @@ def test_instant_commands_never_open_live_while_voice_stays_local():
     """Instant commands (no model) run next to the Live refusal: they take
     their own path, never create a live agent, and a live.start on the wire
     after one is still refused."""
-    from freefall.server.session import Session
+    from freeflow.server.session import Session
 
     class WS:
         sent = []
@@ -664,7 +677,7 @@ def test_instant_commands_never_open_live_while_voice_stays_local():
         assert task and s.job is not None
         await s.job  # no frame here, so it stops with a plain error; it never reaches a model
         assert s.live is None
-        with pytest.raises(ValueError, match="voice stays on this Mac"):
+        with pytest.raises(ValueError, match="voice stays on this computer"):
             await s.receive(json.dumps({"type": "live.start", "data": {}}))
         assert s.live is None
         return WS.sent
@@ -674,43 +687,13 @@ def test_instant_commands_never_open_live_while_voice_stays_local():
     assert [e for e in sent if e["type"] == "live.state"][-1]["data"]["on"] is False
 
 
-I18N = Path(__file__).resolve().parents[1] / "docs" / "i18n"  # dev repo only, not exported
-
-
-@pytest.mark.skipif(not I18N.is_dir(), reason="translated quick starts live in the dev repo docs/")
-@pytest.mark.parametrize("code", ["es", "fr", "de", "pt-BR", "ar", "hi", "zh", "ja", "ko", "ru"])
-def test_translated_quick_starts_match_the_product(code):
-    import re
-
-    text = (I18N / f"{code}.md").read_text()
-    assert f"--stt-language {code}" in text and "Voice stays on this Mac" in text
-    assert "Settings > Voice > Language >" in text and "(../voice.md)" in text and "Esc" in text
-    assert "make app" in text and "dry run" in text
-    request = re.search(r'--text "([^"]+)"', text).group(1)
-    assert asyncio.run(LocalDecider().decide([dq.addressed_to_agent()], text=request))[0].probability > 0.5
-    name = re.search(r"Language > ([A-Za-z ()]+?)[.。]", text).group(1)
-    assert name in {
-        "Spanish",
-        "French",
-        "German",
-        "Portuguese (Brazil)",
-        "Arabic",
-        "Hindi",
-        "Chinese",
-        "Japanese",
-        "Korean",
-        "Russian",
-    }
-    assert f"[{code}.md]({code}.md)" in (I18N / "README.md").read_text()
-
-
 def test_session_created_reports_whether_voice_stays_local():
-    """The app says "your voice stays on this Mac" only when its brain says so."""
+    """The app says "your voice stays on this computer" only when its brain says so."""
     from jsonschema import Draft202012Validator
 
-    from freefall.server.session import Session
+    from freeflow.server.session import Session
 
-    spec = json.loads((Path(__file__).resolve().parents[1] / "protocol" / "freefall-protocol.v1.json").read_text())
+    spec = json.loads((Path(__file__).resolve().parents[1] / "protocol" / "freeflow-protocol.v1.json").read_text())
     validator = Draft202012Validator(spec)
 
     class WS:

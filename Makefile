@@ -1,25 +1,25 @@
-# Freefall: one-word entry points. Everything stays inside this folder (.venv, app/build).
+# FreeFlow: one-word entry points. Everything stays inside this folder (.venv, app/build).
 PY := .venv/bin/python
-CLI := $(PY) -m freefall.cli
+CLI := $(PY) -m freeflow.cli
 
 .PHONY: app app-debug app-stable brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
 
 help:
-	@echo "make app         Python brain + Freefall.app in one go (scripts/install.sh)"
+	@echo "make app         Python brain + the desktop client in one go: FreeFlow.app, or freeflow-app on Linux (scripts/install.sh)"
 	@echo "make app-debug   same, with a faster debug build of the app"
 	@echo "make app-stable  same, signed with a local identity so rebuilds keep macOS permissions"
-	@echo "make open        open app/build/Freefall.app"
+	@echo "make open        open app/build/FreeFlow.app"
 	@echo "make doctor      check permissions, keys and models, with fixes in plain words"
 	@echo "make demo        safe dry run in the terminal with the scripted demo model (no key)"
 	@echo "make brain       run the brain on ws://127.0.0.1:8765 (the app starts one by itself)"
-	@echo "make dmg         dist/Freefall.dmg with the brain inside (scripts/build_dmg.sh)"
+	@echo "make dmg         dist/FreeFlow.dmg with the brain inside (scripts/build_dmg.sh)"
 	@echo "make dmg-check   mount it and prove the app runs its bundled brain (scripts/check_dmg.sh)"
 	@echo "make bench-speed end of speech to feedback, first action and written answer, offline (scripts/bench_speed.py)"
 	@echo "make bench-report  BENCHMARKS.md from the raw runs in benchmarks/ (scripts/bench_report.py)"
 	@echo "make test        Python tests and Swift tests"
-	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/MONOREPO.md)"
+	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/README.md)"
 	@echo "make check-windows  type-check the real Windows backends from any OS (rustup target add x86_64-pc-windows-msvc)"
-	@echo "make check-linux type-check the Linux client for x86_64 Linux from any OS (rustup target)"
+	@echo "make check-linux type-check the Linux client and app for x86_64 Linux from any OS (rustup target)"
 	@echo "make ci          the merge gate: lint, schema, tests with coverage, Rust, Swift, security (what CI runs)"
 	@echo "make fmt         format Python (ruff) and Rust (cargo fmt), and apply safe lint fixes"
 	@echo "make clean       remove .venv and build output"
@@ -31,13 +31,13 @@ app-debug:
 	scripts/install.sh --debug
 
 app-stable:
-	FREEFALL_LOCAL_SIGN=1 scripts/install.sh
+	FREEFLOW_LOCAL_SIGN=1 scripts/install.sh
 
 brain-only:
 	scripts/install.sh --brain
 
 open:
-	open app/build/Freefall.app
+	open app/build/FreeFlow.app
 
 $(PY):
 	scripts/install.sh --brain
@@ -69,19 +69,19 @@ test-swift:
 clean:
 	rm -rf .venv app/build app/.build build/dmg dist
 
-# ---------------------------------------------------------------- monorepo parts (clients/MONOREPO.md)
+# ---------------------------------------------------------------- monorepo parts (clients/README.md)
 # These targets never write the installed app's brain path: `make venv` builds
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
 
-.PHONY: venv test-all test-brain test-protocol test-gate-parity test-lines-parity test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux
+.PHONY: venv test-all test-brain test-protocol test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux
 
 # The Windows backends type-check from any OS: `rustup target add
 # x86_64-pc-windows-msvc` for the pinned toolchain first (no linker needed).
 RUST_TOOLCHAIN := 1.98.1
 WINDOWS_TARGET := x86_64-pc-windows-msvc
 
-# The Linux client's real backends compile only for Linux. check-linux
+# The Linux client's and the app's real backends compile only for Linux. check-linux
 # type-checks them for x86_64 Linux from macOS or Windows with the pinned
 # toolchain from rustup (no linker, no C libraries). The pipewire feature
 # needs libpipewire, so it is built on Linux only (e2e-linux, appimage-linux).
@@ -100,31 +100,14 @@ test-brain: venv
 test-protocol: venv
 	$(PY) -m pytest -p no:cacheprovider tests/test_protocol_spec.py
 	app/scripts/test.sh --filter ProtocolSpecTests
-	cargo test --locked --manifest-path $(CLIENTS) -p freefall-client-core --test spec
-	cargo test --locked --manifest-path $(CLIENTS) -p freefall-protocol --test spec
-
-# The Rust brain's safety gate against the Python gate's verdicts
-# (the Rust brain plan, phase 1): the fixture still matches the Python gate,
-# and the Rust gate gives the same verdict on every case.
-# Changing the Python gate: regenerate the fixture, run this, and add each
-# case it prints where Python is now stricter to
-# clients/brain/gate/tests/pending_rust.json with your PR number. Safety
-# fixes land in Python first; the entries go when Rust is ported.
-test-gate-parity: venv
-	$(PY) -m pytest -p no:cacheprovider tests/test_gate_parity_fixture.py
-	cargo test --locked --manifest-path $(CLIENTS) -p freefall-gate
-	cargo test --locked --release --manifest-path $(CLIENTS) -p freefall-gate --test backtracking
-
-# The Rust brain's line parser against the Python parser, the same way.
-test-lines-parity: venv
-	$(PY) -m pytest -p no:cacheprovider tests/test_lines_parity_fixture.py
-	cargo test --locked --manifest-path $(CLIENTS) -p freefall-pycompat -p freefall-lines
+	cargo test --locked --manifest-path $(CLIENTS) -p freeflow-client-core --test spec
+	cargo test --locked --manifest-path $(CLIENTS) -p freeflow-protocol --test spec
 
 test-clients: venv
-	FREEFALL_PYTHON=$(abspath $(PY)) cargo test --locked --manifest-path $(CLIENTS)
+	FREEFLOW_PYTHON=$(abspath $(PY)) cargo test --locked --manifest-path $(CLIENTS)
 
 test-windows:
-	cargo test --locked --manifest-path $(CLIENTS) -p freefall-windows
+	cargo test --locked --manifest-path $(CLIENTS) -p freeflow-windows -p freeflow-app
 
 # The toolchain's own cargo and rustc, so a Homebrew Rust earlier on PATH is not used.
 check-windows:
@@ -133,19 +116,19 @@ check-windows:
 		--workspace --all-targets --target $(WINDOWS_TARGET)
 
 test-linux:
-	cargo test --locked --manifest-path $(CLIENTS) -p freefall-linux
+	cargo test --locked --manifest-path $(CLIENTS) -p freeflow-linux -p freeflow-app
 
 check-linux:
 	$(RUSTUP) toolchain install $(RUST_TOOLCHAIN) --profile minimal --target $(LINUX_TARGET) --no-self-update
 	RUSTC="$$($(RUSTUP) which rustc --toolchain $(RUST_TOOLCHAIN))" CARGO_TARGET_DIR=clients/target/linux-check \
 		"$$($(RUSTUP) which cargo --toolchain $(RUST_TOOLCHAIN))" check --locked --manifest-path $(CLIENTS) \
-		-p freefall-linux -p freefall-client-core --target $(LINUX_TARGET) --tests
+		-p freeflow-linux -p freeflow-app -p freeflow-client-core --target $(LINUX_TARGET) --tests
 
 # Linux only: Xvfb, at-spi2-core and the GTK fixture (clients/linux/scripts/e2e.sh).
 e2e-linux: venv
-	FREEFALL_PYTHON=$(abspath $(PY)) clients/linux/scripts/e2e.sh
+	FREEFLOW_PYTHON=$(abspath $(PY)) clients/linux/scripts/e2e.sh
 
-# Linux x86_64 only: builds .scratch/appimage/Freefall-x86_64.AppImage. Never publishes.
+# Linux x86_64 only: builds .scratch/appimage/FreeFlow-x86_64.AppImage. Never publishes.
 appimage-linux:
 	clients/linux/packaging/build-appimage.sh
 
@@ -233,9 +216,7 @@ ci-rust: venv
 	@if ! rustup target list --toolchain $(RUST_TOOLCHAIN) --installed | grep -qx $(WINDOWS_TARGET); then \
 		echo "missing: rustup target add $(WINDOWS_TARGET) --toolchain $(RUST_TOOLCHAIN)"; exit 1; fi
 	$(CARGO) clippy --locked --manifest-path $(CLIENTS) --workspace --all-targets --target $(WINDOWS_TARGET) -- -D warnings
-	FREEFALL_PYTHON=$(abspath $(PY)) $(CARGO) test --locked --manifest-path $(CLIENTS)
-	# The deny patterns' timing guard (debug builds skip it).
-	$(CARGO) test --locked --release --manifest-path $(CLIENTS) -p freefall-gate --test backtracking
+	FREEFLOW_PYTHON=$(abspath $(PY)) $(CARGO) test --locked --manifest-path $(CLIENTS)
 
 # A bare @State attribute fails to build with the macOS 27 SDK under Command
 # Line Tools (it is a macro there whose plugin ships only with Xcode, #386).

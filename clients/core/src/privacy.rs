@@ -214,7 +214,22 @@ const CONTROLS: [&str; 13] = [
     "button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider", "document",
     "terminal",
 ];
+/// A list this long is not filled up with text.
+const FRONT_ELEMENTS: usize = 60;
 const CONTENT: [&str; 2] = ["text", "image"];
+
+/// The table of the window in front when the full screen is shared: controls,
+/// and text only to fill a short list. The picture shows the rest.
+pub fn front_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
+    let (mut table, mut truncated) = element_table(roots, binding, frame);
+    let listed = |e: &AxElement| CONTROLS.contains(&e.role.as_str()) || e.title.is_some();
+    table.retain(listed);
+    let controls = table.iter().filter(|e| CONTROLS.contains(&e.role.as_str())).count();
+    let room = controls.max(FRONT_ELEMENTS);
+    truncated |= table.len() > room;
+    table.truncate(room);
+    (table, truncated)
+}
 
 /// Build the numbered element table of the bound target: enabled controls,
 /// then disabled ones, then text and images, each in reading order; at most

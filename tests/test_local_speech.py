@@ -12,10 +12,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-from freefall.audio import local_speech
-from freefall.audio.stt import make_stt
-from freefall.cli import main
-from freefall.config import Config
+from freeflow.audio import local_speech
+from freeflow.audio.stt import make_stt
+from freeflow.cli import main
+from freeflow.config import Config
 
 SPEC = "whisper:small"
 
@@ -29,7 +29,7 @@ def files(monkeypatch, tmp_path):
         local_speech.MODELS, SPEC, local_speech.LocalModel("tiny", "org/tiny", "abc123", files, "whisper", "int8")
     )
     monkeypatch.setattr(local_speech, "other_copies", lambda: [])
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("FREEFLOW_MODELS_DIR", str(tmp_path / "models"))
     return data
 
 
@@ -132,7 +132,7 @@ def test_without_the_extra_install_says_so_and_installs_nothing(files, no_extra,
     monkeypatch.setattr(local_speech, "install", lambda *a: pytest.fail("downloaded a model that cannot run"))
     assert main(["speech-model", "install", SPEC]) == 1
     out = capsys.readouterr().out
-    assert out.startswith("error On-device speech is not part of this brain") and "make app" in out
+    assert out.startswith("error On-device speech is not part of this brain") and "scripts" in out
 
 
 def test_nothing_installs_python_packages_at_runtime():
@@ -192,7 +192,7 @@ def test_the_extra_stays_out_of_the_default_install():
 
 
 def test_local_speech_needs_no_key():
-    from freefall.cli import serve_notes
+    from freeflow.cli import serve_notes
 
     cfg = Config(provider="fake:demo", decider="local", stt="parakeet:v3")
     assert serve_notes(cfg) == [] and cfg.stt == "parakeet:v3"
@@ -206,5 +206,5 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
 
 
 def test_language_follows_the_user(monkeypatch):
-    monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "fr-FR")
+    monkeypatch.setenv("FREEFLOW_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"

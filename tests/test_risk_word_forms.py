@@ -14,13 +14,13 @@ import re
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.decide import base as q
-from freefall.decide.fake import FakeDecider
-from freefall.decide import local
-from freefall.decide.local import LocalDecider, risky
-from freefall.elements import parse_table
-from freefall.safety.gate import SafetyGate
+from freeflow.commands import parse_line
+from freeflow.decide import base as q
+from freeflow.decide.fake import FakeDecider
+from freeflow.decide import local
+from freeflow.decide.local import LocalDecider, risky
+from freeflow.elements import parse_table
+from freeflow.safety.gate import SafetyGate
 
 from test_elements import payload
 from brain_host import as_brain_host
@@ -147,7 +147,7 @@ def test_word_forms_trigger_the_name_floor(name):
 
 
 # Longer words that only start like a risk word, and labels that name a
-# folder or a state rather than an action. A false match here makes Freefall
+# folder or a state rather than an action. A false match here makes FreeFlow
 # ask for ordinary clicks.
 @pytest.mark.parametrize(
     "text",

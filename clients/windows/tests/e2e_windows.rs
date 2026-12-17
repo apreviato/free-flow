@@ -6,8 +6,8 @@
 //! Also: a full-screen frame, and the hooks seeing Esc twice.
 //!
 //! These inject input and capture the screen, so they only run when
-//! FREEFALL_WINDOWS_E2E=1 (CI sets it); elsewhere they return at once. With
-//! it set, the Private-mode test needs FREEFALL_PYTHON pointing at a Python
+//! FREEFLOW_WINDOWS_E2E=1 (CI sets it); elsewhere they return at once. With
+//! it set, the Private-mode test needs FREEFLOW_PYTHON pointing at a Python
 //! with the brain installed, and fails without it rather than skipping.
 #![cfg(windows)]
 
@@ -19,19 +19,19 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Accessibility, AxAction, Capture, Frame};
-use freefall_client_core::privacy::{self, AxNode, CapturePlan, CaptureScope, TargetBinding, WindowInfo};
-use freefall_client_core::protocol::{AxElement, BrainEvent, DisplayInfo, Mode};
-use freefall_client_core::safety::{Decision, InputArbiter};
-use freefall_client_core::transport::WsTransport;
-use freefall_client_core::{Client, ClientConfig};
-use freefall_windows::{CLIENT_NAME, win};
+use freeflow_client_core::backend::{Accessibility, AxAction, Capture, Frame};
+use freeflow_client_core::privacy::{self, AxNode, CapturePlan, CaptureScope, TargetBinding, WindowInfo};
+use freeflow_client_core::protocol::{AxElement, BrainEvent, DisplayInfo, Mode};
+use freeflow_client_core::safety::{Decision, InputArbiter};
+use freeflow_client_core::transport::WsTransport;
+use freeflow_client_core::{Client, ClientConfig};
+use freeflow_windows::{CLIENT_NAME, win};
 
 const SECRET: &str = "fixture-secret-7f3a";
 
 fn enabled() -> bool {
-    if std::env::var("FREEFALL_WINDOWS_E2E").as_deref() != Ok("1") {
-        eprintln!("skipped: set FREEFALL_WINDOWS_E2E=1 on a Windows desktop you can give to the test");
+    if std::env::var("FREEFLOW_WINDOWS_E2E").as_deref() != Ok("1") {
+        eprintln!("skipped: set FREEFLOW_WINDOWS_E2E=1 on a Windows desktop you can give to the test");
         return false;
     }
     true
@@ -65,12 +65,12 @@ fn lines(child: &mut Child) -> Receiver<String> {
 }
 
 /// The real brain with the scripted fake model, reading its replies from `script`.
-/// Only called once `enabled()`: with FREEFALL_WINDOWS_E2E=1 a missing
-/// FREEFALL_PYTHON fails the test, so a CI step without it cannot pass by
+/// Only called once `enabled()`: with FREEFLOW_WINDOWS_E2E=1 a missing
+/// FREEFLOW_PYTHON fails the test, so a CI step without it cannot pass by
 /// skipping.
 fn brain(script: &PathBuf) -> (Proc, String) {
-    let python = std::env::var("FREEFALL_PYTHON")
-        .expect("FREEFALL_WINDOWS_E2E=1 needs FREEFALL_PYTHON: a Python with the brain installed");
+    let python = std::env::var("FREEFLOW_PYTHON")
+        .expect("FREEFLOW_WINDOWS_E2E=1 needs FREEFLOW_PYTHON: a Python with the brain installed");
     let root = repo();
     let data = root.join(".scratch").join("fake-brain-windows");
     std::fs::create_dir_all(&data).unwrap();
@@ -79,7 +79,7 @@ fn brain(script: &PathBuf) -> (Proc, String) {
         .args(["--provider", "fake:scripted", "--data-dir"])
         .arg(&data)
         .current_dir(&root)
-        .env("FREEFALL_FAKE_SCRIPT_FILE", script)
+        .env("FREEFLOW_FAKE_SCRIPT_FILE", script)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("GEMINI_API_KEY")
@@ -108,7 +108,7 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_freefall-fixture"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_freeflow-fixture"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -195,7 +195,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let target = loop {
-        match win::find_target("freefall-fixture") {
+        match win::find_target("freeflow-fixture") {
             Ok(t) => break t,
             Err(e) if Instant::now() > deadline => panic!("{e}"),
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
@@ -205,7 +205,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
 
     // A Background session: focus-stealing UIA actions are refused (#747);
     // typing (SetValue) and pressing (Invoke) still run.
-    let mut b = win::backends(Some(target), true).unwrap();
+    let mut b = win::backends(Some(target), true, true).unwrap();
     let trees = Rc::new(RefCell::new(Vec::new()));
     let reads = Rc::new(RefCell::new(Vec::new()));
     let frames = Rc::new(RefCell::new(Vec::new()));
@@ -224,7 +224,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     cfg.scope = CaptureScope::Private {
         display: 1,
         binding: target,
-        name: "freefall-fixture".into(),
+        name: "freeflow-fixture".into(),
     };
     assert_eq!(cfg.platform.as_deref(), Some("windows"));
     let t = WsTransport::connect(&url, Duration::from_secs(5)).unwrap();
@@ -253,7 +253,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     std::fs::write(
         &script,
         format!(
-            "type #{} \"hello from freefall\"\npress #{}\ndone \"typed and pressed\"\n",
+            "type #{} \"hello from freeflow\"\npress #{}\ndone \"typed and pressed\"\n",
             field.n.unwrap(),
             button.n.unwrap()
         ),
@@ -292,7 +292,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
         .out
         .recv_timeout(Duration::from_secs(5))
         .expect("the fixture saw no press");
-    assert_eq!(pressed, "pressed name=hello from freefall");
+    assert_eq!(pressed, "pressed name=hello from freeflow");
 
     // Privacy: the secret never left the client, nothing else was read.
     let mut seen = Vec::new();
@@ -315,7 +315,7 @@ fn full_screen_capture_sends_the_primary_display() {
     // Each step is logged first, so a crash in native code names its call.
     eprintln!("capture e2e: backends");
     win::init().unwrap();
-    let mut b = win::backends(None, false).unwrap();
+    let mut b = win::backends(None, false, true).unwrap();
     let bounds = b.capture.display_bounds(1).unwrap();
     eprintln!("capture e2e: display 1 is {bounds:?}, grabbing");
     let plan = privacy::plan_capture(&CaptureScope::FullScreen { display: 1 }, bounds, &[]).unwrap();
@@ -354,8 +354,8 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
         std::thread::sleep(Duration::from_millis(50));
     };
     // The agent's own Esc (tagged) twice: ignored.
-    esc(freefall_windows::keys::EXTRA_INFO);
-    esc(freefall_windows::keys::EXTRA_INFO);
+    esc(freeflow_windows::keys::EXTRA_INFO);
+    esc(freeflow_windows::keys::EXTRA_INFO);
     std::thread::sleep(Duration::from_millis(200));
     let mut a = InputArbiter::new();
     let decisions: Vec<Decision> = monitor.drain().into_iter().map(|e| a.observe(e, true)).collect();
@@ -369,27 +369,27 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     assert!(decisions.contains(&Decision::KillAll), "{decisions:?}");
 }
 
-/// Drive mode is not reachable from the binary yet (runner.rs refuses it);
-/// this drives the real input backend directly on the runner's desktop.
+/// Live mode's parts on the runner's desktop: held keys, the target check, and
+/// the focus report the brain's safety gate reads before Space or Return.
 #[test]
 fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     if !enabled() {
         return;
     }
-    use freefall_client_core::plan::PlannedEvent;
+    use freeflow_client_core::plan::PlannedEvent;
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     win::init().unwrap();
     let fx = fixture();
     let deadline = Instant::now() + Duration::from_secs(10);
     let target = loop {
-        match win::find_target("freefall-fixture") {
+        match win::find_target("freeflow-fixture") {
             Ok(t) => break t,
             Err(e) if Instant::now() > deadline => panic!("{e}"),
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     };
     assert_eq!(target.pid, fx.pid);
-    let mut b = win::backends(Some(target), false).unwrap();
+    let mut b = win::backends(Some(target), false, true).unwrap();
     // SAFETY: reads key state only.
     let lshift_down = || unsafe { GetAsyncKeyState(0xA0) } < 0;
 
@@ -415,7 +415,7 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     let away = [
         PlannedEvent::MouseMove { x: 5.0, y: 5.0 },
         PlannedEvent::MouseDown {
-            button: freefall_client_core::lines::Button::Left,
+            button: freeflow_client_core::lines::Button::Left,
         },
     ];
     assert!(
@@ -425,4 +425,42 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
             .contains("off_target_window")
     );
     assert!(b.input.held().is_empty(), "nothing went down");
+
+    // A click on the Name field, and the focus report names it.
+    let bounds = b.capture.display_bounds(1).unwrap();
+    let frame = [bounds[2] as u32, bounds[3] as u32];
+    let tree = b.ax.tree(target, bounds, frame).unwrap();
+    let (table, _) = privacy::element_table(&tree, target, frame);
+    let name = table
+        .iter()
+        .find(|e| e.role == "field" && e.title.as_deref() == Some("Name"))
+        .unwrap_or_else(|| panic!("no Name field: {table:?}"));
+    let (x, y) = (
+        bounds[0] + (name.x + name.w / 2) as f64,
+        bounds[1] + (name.y + name.h / 2) as f64,
+    );
+    let button = freeflow_client_core::lines::Button::Left;
+    let click = [
+        PlannedEvent::MouseMove { x, y },
+        PlannedEvent::MouseDown { button },
+        PlannedEvent::MouseUp { button },
+    ];
+    b.input.post(&click, Mode::Drive, Some(target)).unwrap();
+    let mut read = win::focus::reader(Some(target))();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let report = read();
+        if let Some(f) = &report.focus
+            && f.title == "Name"
+        {
+            assert_eq!(f.role, "field");
+            assert!(report.pointer.is_some());
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the focus report never named the field: {report:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }

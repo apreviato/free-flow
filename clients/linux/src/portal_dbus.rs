@@ -11,10 +11,11 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use freefall_client_core::backend::{Capture, Frame, Input};
-use freefall_client_core::plan::PlannedEvent;
-use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
-use freefall_client_core::protocol::{DisplayInfo, Mode};
+use freeflow_client_core::backend::{Capture, Frame, Input};
+use freeflow_client_core::plan::{Held, PlannedEvent};
+use freeflow_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
+use freeflow_client_core::protocol::{DisplayInfo, Mode};
+use freeflow_client_core::scale::DEFAULT_MAX_EDGE;
 use zbus::blocking::Connection;
 use zbus::proxy::CacheProperties;
 use zbus::zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value};
@@ -54,7 +55,7 @@ impl Portal {
 
     fn token(&mut self) -> String {
         self.tokens += 1;
-        format!("freefall_{}_{}", std::process::id(), self.tokens)
+        format!("freeflow_{}_{}", std::process::id(), self.tokens)
     }
 
     /// Call a portal method that answers through a Request object, and wait
@@ -90,7 +91,7 @@ impl Portal {
         let mut responses = proxy.receive_signal("Response").map_err(e)?;
         let (answer, answered) = std::sync::mpsc::channel();
         std::thread::Builder::new()
-            .name("freefall-portal-response".into())
+            .name("freeflow-portal-response".into())
             .spawn(move || {
                 let _ = answer.send(responses.next());
             })
@@ -315,6 +316,7 @@ pub struct PortalCapture {
     frames: Box<dyn FrameSource>,
     /// Private mode: the app instance the user picked the window for.
     target: Option<TargetBinding>,
+    max_edge: u32,
 }
 
 impl PortalCapture {
@@ -323,6 +325,7 @@ impl PortalCapture {
             session,
             frames,
             target,
+            max_edge: DEFAULT_MAX_EDGE,
         }
     }
 
@@ -342,6 +345,10 @@ impl PortalCapture {
 }
 
 impl Capture for PortalCapture {
+    fn set_max_edge(&mut self, px: u32) {
+        self.max_edge = px;
+    }
+
     fn displays(&self) -> Vec<DisplayInfo> {
         let Some(b) = self.bounds() else { return Vec::new() };
         let scale = self.frame_size().map(|f| f[0] as f64 / b[2]).unwrap_or(1.0);
@@ -390,7 +397,7 @@ impl Capture for PortalCapture {
             (true, Some(t)) if self.session.stream.source_type == Some(portal::SOURCE_WINDOW) => Some(t),
             (true, _) => return Err("Private mode without a window stream".into()),
         };
-        let canvas = canvas.fit_width(pixels::MAX_FRAME_WIDTH);
+        let canvas = canvas.fit(self.max_edge);
         Ok(Frame {
             jpeg: canvas.jpeg(pixels::JPEG_QUALITY)?,
             width: canvas.width,
@@ -406,11 +413,20 @@ impl Capture for PortalCapture {
 /// compositor's dialog).
 pub struct RemoteInput {
     session: Rc<PortalSession>,
+    held: Held,
 }
 
 impl RemoteInput {
     pub fn new(session: Rc<PortalSession>) -> Self {
-        RemoteInput { session }
+        RemoteInput {
+            session,
+            held: Held::default(),
+        }
+    }
+
+    fn release_with(&mut self, events: Vec<PlannedEvent>) -> Result<Vec<String>, String> {
+        let s = self.session.clone();
+        input::release(events, &mut self.held, &mut |op| send(&s, op))
     }
 }
 
@@ -428,42 +444,59 @@ impl Input for RemoteInput {
         if mode != Mode::Drive {
             return input::ElementsOnly.post(events, mode, target);
         }
-        let s = &self.session;
-        let handle = ObjectPath::from(&s.handle);
-        let origin = s.stream.position.unwrap_or([0, 0]);
-        for op in input::ops(events)? {
-            match op {
-                Op::Motion { x, y } => s.notify(
-                    "NotifyPointerMotionAbsolute",
-                    &(
-                        &handle,
-                        Options::new(),
-                        s.stream.node,
-                        x - origin[0] as f64,
-                        y - origin[1] as f64,
-                    ),
-                )?,
-                Op::Button { button, press } => s.notify(
-                    "NotifyPointerButton",
-                    &(&handle, Options::new(), keysyms::evdev_button(button), press as u32),
-                )?,
-                Op::Scroll { x_button, count } => {
-                    let axis: u32 = if x_button >= 6 { 1 } else { 0 };
-                    let steps = if x_button == 4 || x_button == 6 {
-                        -(count as i32)
-                    } else {
-                        count as i32
-                    };
-                    s.notify("NotifyPointerAxisDiscrete", &(&handle, Options::new(), axis, steps))?
-                }
-                Op::Key { keysym, press } => s.notify(
-                    "NotifyKeyboardKeysym",
-                    &(&handle, Options::new(), keysym as i32, press as u32),
-                )?,
-                Op::Sleep { ms } => std::thread::sleep(std::time::Duration::from_millis(ms)),
-            }
-        }
+        let s = self.session.clone();
+        input::post(events, &mut self.held, &mut |op| send(&s, op))?;
         Ok("hid-events")
+    }
+
+    fn held(&self) -> Vec<String> {
+        self.held.names()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        self.release_with(self.held.release_events())
+    }
+
+    fn let_go(&mut self) -> Result<Vec<String>, String> {
+        self.release_with(self.held.let_go_events())
+    }
+}
+
+fn send(s: &PortalSession, op: Op) -> Result<(), String> {
+    let handle = ObjectPath::from(&s.handle);
+    let origin = s.stream.position.unwrap_or([0, 0]);
+    match op {
+        Op::Motion { x, y } => s.notify(
+            "NotifyPointerMotionAbsolute",
+            &(
+                &handle,
+                Options::new(),
+                s.stream.node,
+                x - origin[0] as f64,
+                y - origin[1] as f64,
+            ),
+        ),
+        Op::Button { button, press } => s.notify(
+            "NotifyPointerButton",
+            &(&handle, Options::new(), keysyms::evdev_button(button), press as u32),
+        ),
+        Op::Scroll { x_button, count } => {
+            let axis: u32 = if x_button >= 6 { 1 } else { 0 };
+            let steps = if x_button == 4 || x_button == 6 {
+                -(count as i32)
+            } else {
+                count as i32
+            };
+            s.notify("NotifyPointerAxisDiscrete", &(&handle, Options::new(), axis, steps))
+        }
+        Op::Key { keysym, press } => s.notify(
+            "NotifyKeyboardKeysym",
+            &(&handle, Options::new(), keysym as i32, press as u32),
+        ),
+        Op::Sleep { ms } => {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            Ok(())
+        }
     }
 }
 
@@ -478,7 +511,7 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
     // GlobalShortcuts; GNOME refuses with "An app id is required" (public
     // #906). Registering must be the connection's first portal call, and it
     // is best-effort: older portals have no Registry (monitor::bind_error).
-    let app_id = monitor::app_id(std::env::var("FREEFALL_APP_ID").ok());
+    let app_id = monitor::app_id(std::env::var("FREEFLOW_APP_ID").ok());
     let registered = p
         .conn
         .call_method(
@@ -495,7 +528,7 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
     let mut o = Options::new();
     o.insert("handle_token", Value::from(token.as_str()));
     let mut props: HashMap<&str, Value> = HashMap::new();
-    props.insert("description", Value::from("Stop Freefall (everything it is doing)"));
+    props.insert("description", Value::from("Stop FreeFlow (everything it is doing)"));
     props.insert("preferred_trigger", Value::from(monitor::STOP_SHORTCUT_TRIGGER));
     let shortcuts = vec![(monitor::STOP_SHORTCUT_ID, props)];
     let results = p
@@ -521,7 +554,7 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
         .map_err(e)?;
     let activated = proxy.receive_signal("Activated").map_err(e)?;
     std::thread::Builder::new()
-        .name("freefall-stop-shortcut".into())
+        .name("freeflow-stop-shortcut".into())
         .spawn(move || {
             let _keep = (p, session.clone());
             for msg in activated {

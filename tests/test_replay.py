@@ -6,8 +6,8 @@ from io import BytesIO, TextIOWrapper
 
 import pytest
 
-from freefall.cli import main
-from freefall.telemetry import read_run
+from freeflow.cli import main
+from freeflow.runlog import read_run
 from test_routines import app
 
 
@@ -17,7 +17,7 @@ def test_replay_instant_commands_without_their_arguments(tmp_path, monkeypatch, 
             await client.ask("type private words")
             client.reply = {"ok": False, "error": "private failure"}
             await client.ask("scroll down")
-            return client.session.telemetry.path, client.data("clock.report")
+            return client.session.runlog.path, client.data("clock.report")
 
     path, reports = asyncio.run(run())
     events = read_run(path)

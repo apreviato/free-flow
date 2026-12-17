@@ -4,19 +4,20 @@ import asyncio
 
 import pytest
 
-from freefall.config import Config
-from freefall.providers.fake import FakeProvider
-from freefall.server.session import Session
-from freefall.types import Frame
+from freeflow.brain.loop import MORE_WAYS
+from freeflow.config import Config
+from freeflow.providers.fake import FakeProvider
+from freeflow.server.session import Session
+from freeflow.types import Frame
 from test_brain import _clicks, _live, _screen_moves_after_each_action
 
 
-@pytest.mark.parametrize("limit", [3, 6])
+@pytest.mark.parametrize("limit", [3 + MORE_WAYS, 6 + MORE_WAYS])
 def test_a_failed_done_check_does_not_reset_repeated_clicks(limit):
     brain, provider, backend, _ = _live('click 746 519\ndone "opened"\n', max_turns=limit)
     result = asyncio.run(brain.run("open the video"))
-    assert result.status == "stuck" and result.turns == 3
-    assert _clicks(backend) == 2 and len(provider.calls) == 3
+    assert result.status == "stuck" and result.turns == 3 + MORE_WAYS
+    assert _clicks(backend) == 2 and len(provider.calls) == 3 + MORE_WAYS
     assert "click 746 519" in result.error
     feedback = provider.calls[2]["messages"][1].content
     # The click changed nothing, so done was refused before the verifier (public #624).
@@ -25,16 +26,16 @@ def test_a_failed_done_check_does_not_reset_repeated_clicks(limit):
 
 def test_a_failed_verifier_check_does_not_reset_repeated_actions():
     """Typing is outside the no-change check: the verifier refuses the done."""
-    brain, provider, backend, _ = _live('type "video"\ndone "opened"\n', max_turns=6)
+    brain, provider, backend, _ = _live('type "video"\ndone "opened"\n', max_turns=8)
     result = asyncio.run(brain.run("open the video"))
-    assert result.status == "stuck" and result.turns == 3 and len(provider.calls) == 3
+    assert result.status == "stuck" and result.turns == 3 + MORE_WAYS and len(provider.calls) == 3 + MORE_WAYS
     feedback = provider.calls[2]["messages"][1].content
     assert "Verifier thinks" in feedback and "exactly the same actions" in feedback
 
 
 def test_shorter_third_attempt_reports_only_the_skipped_prefix():
     pair = "click 1 1\nclick 20 20\n"
-    brain, _, backend, _ = _live([pair, pair, "click 1 1\n"])
+    brain, _, backend, _ = _live([pair, pair, *["click 1 1\n"] * (1 + MORE_WAYS)])
     result = asyncio.run(brain.run("select"))
     assert result.status == "stuck" and _clicks(backend) == 4
     assert "third attempt" in result.error and "click 1 1" in result.error and "click 20 20" not in result.error
@@ -106,3 +107,12 @@ def test_app_skips_just_the_repeated_line_and_finishes_the_check(rest):
             await s.close()
 
     asyncio.run(run())
+
+
+def test_a_repeat_that_is_skipped_still_leaves_room_for_another_way():
+    """The run used to end there, although a key or a menu would have done it."""
+    brain, provider, backend, _ = _live([*["click 746 519\n"] * 3, "press tab\n", 'done "opened"\n'], max_turns=8)
+    asyncio.run(brain.run("open the video"))
+    assert _clicks(backend) == 2
+    assert "Do it another way now" in provider.calls[3]["messages"][1].content
+    assert any("tab" in str(e).lower() for e in backend.posted)

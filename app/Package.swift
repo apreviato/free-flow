@@ -1,5 +1,5 @@
 // swift-tools-version: 6.0
-// Freefall macOS client. Builds with Command Line Tools only (no Xcode):
+// FreeFlow macOS client. Builds with Command Line Tools only (no Xcode):
 //   swift build && swift test
 import Foundation
 import PackageDescription
@@ -37,22 +37,22 @@ let testSwift: [SwiftSetting] = v5 + (hasCLTTesting
 let testLink: [LinkerSetting] = hasCLTTesting ? [.unsafeFlags(["-F", cltFrameworks, "-Xlinker", "-rpath", "-Xlinker", cltFrameworks])] : []
 
 let package = Package(
-    name: "Freefall",
+    name: "FreeFlow",
     platforms: [.macOS(.v14)],
     products: [
-        .library(name: "FreefallCore", targets: ["FreefallCore"]),
-        .library(name: "FreefallClient", targets: ["FreefallClient"]),
-        .executable(name: "FreefallApp", targets: ["FreefallApp"]),
-        .executable(name: "freefall-client", targets: ["freefall-client"]),
+        .library(name: "FreeFlowCore", targets: ["FreeFlowCore"]),
+        .library(name: "FreeFlowClient", targets: ["FreeFlowClient"]),
+        .executable(name: "FreeFlowApp", targets: ["FreeFlowApp"]),
+        .executable(name: "freeflow-client", targets: ["freeflow-client"]),
         .executable(name: "FixtureApp", targets: ["FixtureApp"]),
     ],
     targets: [
         // Pure Foundation: protocol, parser, mapping, event planning, kill switch.
-        .target(name: "FreefallCore", swiftSettings: v5),
+        .target(name: "FreeFlowCore", swiftSettings: v5),
         // macOS frameworks: capture, audio, executor, input tap, overlay, session.
         .target(
-            name: "FreefallClient",
-            dependencies: ["FreefallCore"],
+            name: "FreeFlowClient",
+            dependencies: ["FreeFlowCore"],
             swiftSettings: v5,
             linkerSettings: [
                 .linkedFramework("ScreenCaptureKit"),
@@ -66,17 +66,17 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "FreefallApp",
-            dependencies: ["FreefallCore", "FreefallClient"],
+            name: "FreeFlowApp",
+            dependencies: ["FreeFlowCore", "FreeFlowClient"],
             swiftSettings: v5,
             linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security")]
         ),
-        .executableTarget(name: "freefall-client", dependencies: ["FreefallCore", "FreefallClient"], swiftSettings: v5),
+        .executableTarget(name: "freeflow-client", dependencies: ["FreeFlowCore", "FreeFlowClient"], swiftSettings: v5),
         .executableTarget(name: "FixtureApp", swiftSettings: v5),
-        .testTarget(name: "FreefallAppTests", dependencies: ["FreefallApp"], swiftSettings: testSwift, linkerSettings: testLink),
-        .testTarget(name: "FreefallCoreTests", dependencies: ["FreefallCore"], swiftSettings: testSwift, linkerSettings: testLink),
+        .testTarget(name: "FreeFlowAppTests", dependencies: ["FreeFlowApp"], swiftSettings: testSwift, linkerSettings: testLink),
+        .testTarget(name: "FreeFlowCoreTests", dependencies: ["FreeFlowCore"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(
-            name: "FreefallClientTests", dependencies: ["FreefallCore", "FreefallClient"],
+            name: "FreeFlowClientTests", dependencies: ["FreeFlowCore", "FreeFlowClient"],
             swiftSettings: testSwift, linkerSettings: testLink),
     ]
 )

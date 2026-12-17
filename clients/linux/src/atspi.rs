@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use freefall_client_core::privacy::{AxNode, ProcessProbe, TargetBinding};
+use freeflow_client_core::privacy::{AxNode, ProcessProbe, TargetBinding};
 
 /// AT-SPI role name (Accessible.GetRoleName) to a normalized role. The second
 /// value is true for protected text, which is never listed.
@@ -45,7 +45,9 @@ pub const ROLE_PASSWORD_TEXT: u32 = 40;
 
 /// AtspiStateType bits used here.
 pub mod state {
+    pub const ACTIVE: u32 = 1;
     pub const ENABLED: u32 = 8;
+    pub const FOCUSED: u32 = 12;
     pub const SENSITIVE: u32 = 24;
     pub const SHOWING: u32 = 25;
     pub const VISIBLE: u32 = 30;
@@ -141,6 +143,10 @@ pub trait Source {
     /// Unix pid of the D-Bus connection that owns `bus`.
     fn pid(&mut self, bus: &str) -> Option<u32>;
     fn info(&mut self, obj: &ObjRef) -> Result<NodeInfo, String>;
+    /// The state set alone (one call; `info` makes several).
+    fn states(&mut self, obj: &ObjRef) -> Option<Vec<u32>> {
+        self.info(obj).ok().map(|i| i.states)
+    }
     fn children(&mut self, obj: &ObjRef) -> Result<Vec<ObjRef>, String>;
     /// Text interface contents, at most `max` characters.
     fn text(&mut self, obj: &ObjRef, max: i32) -> Option<String>;
@@ -333,7 +339,7 @@ pub fn find<'a>(
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use freefall_client_core::privacy::element_table;
+    use freeflow_client_core::privacy::element_table;
     use std::collections::HashMap;
 
     #[test]
@@ -453,7 +459,7 @@ pub mod tests {
                 obj(":1.5", "/w"),
                 "frame",
                 23,
-                "Freefall Fixture",
+                "FreeFlow Fixture",
                 [100, 100, 400, 300],
                 vec![
                     obj(":1.5", "/name"),
@@ -626,7 +632,7 @@ pub mod tests {
             !bus.info_reads.contains(&obj(":1.5", "/secret")),
             "hidden subtrees are skipped"
         );
-        let (table, _) = freefall_client_core::privacy::element_table(&roots, target, [800, 600]);
+        let (table, _) = freeflow_client_core::privacy::element_table(&roots, target, [800, 600]);
         let rows: Vec<_> = table
             .iter()
             .map(|e| {

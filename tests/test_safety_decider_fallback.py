@@ -22,10 +22,10 @@ import asyncio
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.decide.base import Answer
-from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import SafetyGate, normalized_score
+from freeflow.commands import parse_line
+from freeflow.decide.base import Answer
+from freeflow.decide.fake import FakeDecider
+from freeflow.safety.gate import SafetyGate, normalized_score
 from brain_host import as_brain_host
 
 

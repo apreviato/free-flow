@@ -10,14 +10,14 @@ import pytest
 from brain_host import as_brain_host
 from ws_test_server import socket_dir, ws_connection
 
-from freefall import instant, platforms
-from freefall.brain.prompt import SYSTEM_PROMPT, GUIDE_PROMPT, system_prompt
-from freefall.commands import parse_line
-from freefall.config import Config
-from freefall.safety.gate import SafetyGate
-from freefall.server import Hub
-from freefall.server.dispatch import WireGate
-from freefall.server.session import PLATFORMS, Session
+from freeflow import instant, platforms
+from freeflow.brain.prompt import SYSTEM_PROMPT, GUIDE_PROMPT, system_prompt
+from freeflow.commands import parse_line
+from freeflow.config import Config
+from freeflow.safety.gate import SafetyGate
+from freeflow.server import Hub
+from freeflow.server.dispatch import WireGate
+from freeflow.server.session import PLATFORMS, Session
 from test_server import frame, send, until
 
 
@@ -46,7 +46,7 @@ def test_macos_prompt_and_the_fallback_to_the_brains_own_os(monkeypatch):
     assert system_prompt() == mac
     monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="win32"))
     assert system_prompt() == system_prompt(platform="windows")
-    assert SYSTEM_PROMPT in (mac, system_prompt(platform="windows"))
+    assert SYSTEM_PROMPT in (mac, system_prompt(platform="windows"), system_prompt(platform="linux"))
     # The norm1000 rewrite still applies on top.
     assert "0-1000 grid" in system_prompt("norm1000", platform="windows")
 
@@ -128,7 +128,7 @@ def test_a_windows_session_plans_ctrl_end_to_end(monkeypatch):
         with socket_dir() as tmp:
             async with ws_connection(hub.websocket, tmp + "/ws") as ws:
                 await send(ws, "session.create", mode="dry-run", modes=["dry-run"], platform="windows")
-                await until(ws, "session.created", brain="freefall/0.2")
+                await until(ws, "session.created", brain="freeflow/0.2")
                 await ws.send(frame())
                 await send(ws, "media.frame.meta", seq=17, display=1)
                 s = next(iter(hub.sessions))

@@ -25,27 +25,29 @@ pub const START_WAIT: Duration = Duration::from_secs(60);
 const KEEP_LINES: usize = 200;
 
 /// The bundled brain's Python for the client at `exe`:
-/// `<install>\bin\freefall-windows.exe` -> `<install>\brain\python\python.exe`.
+/// `<install>\bin\freeflow-windows.exe` -> `<install>\brain\python\python.exe`.
 /// None outside an install (a cargo build, a copied binary).
 pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
     let python = exe.parent()?.parent()?.join("brain").join("python").join("python.exe");
     python.is_file().then_some(python)
 }
 
-/// The brain command `freefall-brain.cmd` runs, on `addr`.
-pub fn command(python: &Path, addr: SocketAddr) -> Command {
+/// The brain command `freeflow-brain.cmd` runs, on `addr`. `live`: the user
+/// agreed to a live run, so this brain (which ends with it) allows one.
+pub fn command(python: &Path, addr: SocketAddr, live: bool) -> Command {
     let mut cmd = Command::new(python);
     // -I: isolated, so user site-packages, PYTHONPATH and PYTHONUSERBASE
-    // cannot load code into the brain (as freefall-brain.cmd).
-    cmd.args(["-I", "-B", "-m", "freefall.cli", "serve", "--host"])
+    // cannot load code into the brain (as freeflow-brain.cmd).
+    cmd.args(["-I", "-B", "-m", "freeflow.cli", "serve", "--host"])
         .arg(addr.ip().to_string())
         .arg("--port")
         .arg(addr.port().to_string())
+        .args(live.then_some("--allow-live"))
         // The brain exits when its stdin closes: when this client exits,
         // even if it crashes, so no brain outlives the run.
-        .env("FREEFALL_EXIT_WITH_APP", "1")
+        .env("FREEFLOW_EXIT_WITH_APP", "1")
         // A brain given an owner token serves only the app holding it.
-        .env_remove("FREEFALL_OWNER_TOKEN");
+        .env_remove("FREEFLOW_OWNER_TOKEN");
     cmd
 }
 
@@ -185,8 +187,8 @@ fn describe(status: ExitStatus) -> String {
 /// an install, start the bundled brain. `Ok(None)` when a brain (or anything
 /// else) already listens, or there is no bundled brain: the run then
 /// connects, or says it cannot reach the brain, as before.
-pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Option<StartedBrain>, String> {
-    let addr = freefall_client_core::transport::loopback_addr(url)?;
+pub fn ensure(url: &str, exe: &Path, wait: Duration, live: bool) -> Result<Option<StartedBrain>, String> {
+    let addr = freeflow_client_core::transport::loopback_addr(url)?;
     if listening(addr) {
         return Ok(None);
     }
@@ -194,14 +196,14 @@ pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Option<StartedBra
         return Ok(None);
     };
     eprintln!("No brain is running at {addr}: starting the bundled brain. It stops when this run ends.");
-    StartedBrain::start(command(&python, addr), addr, wait).map(Some)
+    StartedBrain::start(command(&python, addr, live), addr, wait).map(Some)
 }
 
 /// The hint added to "cannot reach the brain" when this client did not
 /// start one (no bundled brain next to it, or a brain that stopped).
-pub const START_HINT: &str = "Start the brain first: run freefall-brain.cmd in another terminal and leave it open, \
-     or start Freefall from the Start menu. If you pass --brain with another port, give the brain the same port \
-     (freefall-brain.cmd --port N).";
+pub const START_HINT: &str = "Start the brain first: run freeflow-brain.cmd in another terminal and leave it open, \
+     or start FreeFlow from the Start menu. If you pass --brain with another port, give the brain the same port \
+     (freeflow-brain.cmd --port N).";
 
 #[cfg(test)]
 mod tests {
@@ -214,22 +216,24 @@ mod tests {
 
     #[test]
     fn the_bundled_python_is_one_folder_above_bin() {
-        let root = std::env::temp_dir().join(format!("freefall-brain-layout-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("freeflow-brain-layout-{}", std::process::id()));
         let python = root.join("brain").join("python");
         std::fs::create_dir_all(&python).unwrap();
         std::fs::create_dir_all(root.join("bin")).unwrap();
-        let exe = root.join("bin").join("freefall-windows.exe");
+        let exe = root.join("bin").join("freeflow-windows.exe");
         assert_eq!(bundled_python(&exe), None, "no python.exe yet");
         std::fs::write(python.join("python.exe"), b"").unwrap();
         assert_eq!(bundled_python(&exe), Some(python.join("python.exe")));
-        assert_eq!(bundled_python(Path::new("freefall-windows.exe")), None);
+        assert_eq!(bundled_python(Path::new("freeflow-windows.exe")), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
-    fn the_command_is_freefall_brain_cmd_on_the_clients_port() {
+    fn the_command_is_freeflow_brain_cmd_on_the_clients_port() {
         let addr: SocketAddr = "127.0.0.1:8799".parse().unwrap();
-        let cmd = command(Path::new("python.exe"), addr);
+        let live = command(Path::new("python.exe"), addr, true);
+        assert_eq!(live.get_args().last().unwrap(), "--allow-live");
+        let cmd = command(Path::new("python.exe"), addr, false);
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(
             args,
@@ -237,7 +241,7 @@ mod tests {
                 "-I",
                 "-B",
                 "-m",
-                "freefall.cli",
+                "freeflow.cli",
                 "serve",
                 "--host",
                 "127.0.0.1",
@@ -246,32 +250,32 @@ mod tests {
             ]
         );
         let envs: Vec<_> = cmd.get_envs().collect();
-        assert!(envs.contains(&("FREEFALL_EXIT_WITH_APP".as_ref(), Some("1".as_ref()))));
-        assert!(envs.contains(&("FREEFALL_OWNER_TOKEN".as_ref(), None)));
+        assert!(envs.contains(&("FREEFLOW_EXIT_WITH_APP".as_ref(), Some("1".as_ref()))));
+        assert!(envs.contains(&("FREEFLOW_OWNER_TOKEN".as_ref(), None)));
     }
 
     #[test]
     fn nothing_starts_outside_an_install_or_when_a_brain_listens() {
-        let exe = Path::new("freefall-windows.exe");
+        let exe = Path::new("freeflow-windows.exe");
         let addr = free_addr();
         assert!(
-            ensure(&format!("ws://{addr}/v1/session"), exe, START_WAIT)
+            ensure(&format!("ws://{addr}/v1/session"), exe, START_WAIT, false)
                 .unwrap()
                 .is_none()
         );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/v1/session", listener.local_addr().unwrap());
-        assert!(ensure(&url, exe, START_WAIT).unwrap().is_none());
-        assert!(ensure("ws://example.com:8765/v1/session", exe, START_WAIT).is_err());
+        assert!(ensure(&url, exe, START_WAIT, false).unwrap().is_none());
+        assert!(ensure("ws://example.com:8765/v1/session", exe, START_WAIT, false).is_err());
     }
 
     #[test]
     fn a_missing_brain_program_says_so() {
-        let err = StartedBrain::start(Command::new("freefall-no-such-python"), free_addr(), START_WAIT)
+        let err = StartedBrain::start(Command::new("freeflow-no-such-python"), free_addr(), START_WAIT)
             .err()
             .unwrap();
         assert!(
-            err.starts_with("cannot start the bundled brain (freefall-no-such-python):"),
+            err.starts_with("cannot start the bundled brain (freeflow-no-such-python):"),
             "{err}"
         );
     }
@@ -286,7 +290,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_brain_that_exits_at_once_reports_its_own_output() {
-        let cmd = sh("echo 'brain python: test'; echo 'ModuleNotFoundError: No module named freefall' >&2; exit 3");
+        let cmd = sh("echo 'brain python: test'; echo 'ModuleNotFoundError: No module named freeflow' >&2; exit 3");
         let addr = free_addr();
         let err = StartedBrain::start(cmd, addr, START_WAIT).err().unwrap();
         assert!(
@@ -294,7 +298,7 @@ mod tests {
             "{err}"
         );
         assert!(
-            err.contains("\nbrain: ModuleNotFoundError: No module named freefall"),
+            err.contains("\nbrain: ModuleNotFoundError: No module named freeflow"),
             "{err}"
         );
         assert!(err.contains("\nbrain: brain python: test"), "{err}");

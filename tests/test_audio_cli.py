@@ -6,10 +6,10 @@ import os
 
 import pytest
 
-from freefall.audio import EnergyVAD, FakeSTT, VoicePipeline, read_wav, write_wav
-from freefall.audio.sources import resample, wav_chunks
-from freefall.cli import build_parser, main
-from freefall.decide.fake import FakeDecider
+from freeflow.audio import EnergyVAD, FakeSTT, VoicePipeline, read_wav, write_wav
+from freeflow.audio.sources import resample, wav_chunks
+from freeflow.cli import build_parser, main
+from freeflow.decide.fake import FakeDecider
 
 RATE = 16000
 
@@ -207,8 +207,8 @@ def test_voice_source_failure_is_reported_not_hung(monkeypatch):
     the source is a stub that raises."""
     import types
 
-    from freefall import audio, cli
-    from freefall.config import Config
+    from freeflow import audio, cli
+    from freeflow.config import Config
 
     async def broken_mic(*_a, **_k):
         raise RuntimeError("live mic needs the voice extra")
@@ -242,14 +242,14 @@ def test_openai_transcription_language(monkeypatch, tmp_path, setting, expected)
 
     import httpx
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import load_config
+    from freeflow.audio import stt as stt_mod
+    from freeflow.config import load_config
 
-    monkeypatch.delenv("FREEFALL_STT_LANGUAGE", raising=False)
-    monkeypatch.delenv("FREEFALL_OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("FREEFLOW_STT_LANGUAGE", raising=False)
+    monkeypatch.delenv("FREEFLOW_OPENAI_BASE_URL", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     config_file = tmp_path / "config.toml"
-    config_file.write_text(setting, encoding="utf-8")
+    config_file.write_text('stt = "openai:gpt-4o-mini-transcribe"\n' + setting, encoding="utf-8")
     cfg = load_config(config_file)
     pcm = tone(0.1)
 
@@ -284,8 +284,8 @@ def test_gemini_stt_mocked(monkeypatch):
 
     import httpx
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import Config
+    from freeflow.audio import stt as stt_mod
+    from freeflow.config import Config
 
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     seen = {}
@@ -317,8 +317,8 @@ def _stt_capture(monkeypatch, spec, env=None):
 
     import httpx
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import Config
+    from freeflow.audio import stt as stt_mod
+    from freeflow.config import Config
 
     for name in ("OPENAI_API_KEY", "OPENAI_COMPATIBLE_API_KEY"):
         monkeypatch.delenv(name, raising=False)
@@ -344,7 +344,7 @@ def _stt_capture(monkeypatch, spec, env=None):
 def test_openai_compatible_stt_works_without_a_key(monkeypatch):
     text, seen = _stt_capture(monkeypatch, "openai-compatible:local-stt")
     assert text == "open notes"
-    assert seen["url"] == "http://localhost:8000/v1/audio/transcriptions"
+    assert seen["url"] == "http://127.0.0.1:8000/v1/audio/transcriptions"
     assert seen["auth"] is None  # no "Bearer None" sent to a keyless server
 
 
@@ -366,8 +366,8 @@ def test_deepseek_stt_mocked(monkeypatch):
     import httpx
     import pytest
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import Config
+    from freeflow.audio import stt as stt_mod
+    from freeflow.config import Config
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     seen = []
@@ -399,8 +399,8 @@ def test_deepseek_stt_refuses_audio_over_its_cap_before_sending(monkeypatch):
     import httpx
     import pytest
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import Config
+    from freeflow.audio import stt as stt_mod
+    from freeflow.config import Config
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     seen = []

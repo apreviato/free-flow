@@ -7,7 +7,7 @@
 # Ubuntu packages:
 #   sudo apt-get install -y xvfb at-spi2-core dbus dbus-x11 python3-gi gir1.2-gtk-3.0
 #
-# Set FREEFALL_PYTHON to a Python with the brain installed to also run the
+# Set FREEFLOW_PYTHON to a Python with the brain installed to also run the
 # whole client against the brain with the scripted fake model.
 set -euo pipefail
 
@@ -21,8 +21,8 @@ if [ "$(uname -s)" != "Linux" ]; then
 fi
 
 # Re-run inside a private D-Bus session so nothing reaches the user's bus.
-if [ -z "${FREEFALL_E2E_INNER:-}" ]; then
-  exec env FREEFALL_E2E_INNER=1 dbus-run-session -- "$0" "$@"
+if [ -z "${FREEFLOW_E2E_INNER:-}" ]; then
+  exec env FREEFLOW_E2E_INNER=1 dbus-run-session -- "$0" "$@"
 fi
 
 mkdir -p "$ROOT/.scratch"
@@ -85,11 +85,60 @@ start_fixture() { # status name color x y
   exit 1
 }
 
-start_fixture "$SCRATCH/target.json" freefall-fixture '#2050c0' 100 100
-start_fixture "$SCRATCH/other.json" freefall-other '#e02020' 300 200
+start_fixture "$SCRATCH/target.json" freeflow-fixture '#2050c0' 100 100
+start_fixture "$SCRATCH/other.json" freeflow-other '#e02020' 300 200
 sleep 0.5
 
-export FREEFALL_LINUX_E2E=1
-export FREEFALL_FIXTURE_STATUS="$SCRATCH/target.json"
-export FREEFALL_OTHER_STATUS="$SCRATCH/other.json"
-cargo test --locked --manifest-path "$ROOT/clients/Cargo.toml" -p freefall-linux --test xvfb_e2e -- --nocapture
+export FREEFLOW_LINUX_E2E=1
+export FREEFLOW_FIXTURE_STATUS="$SCRATCH/target.json"
+export FREEFLOW_OTHER_STATUS="$SCRATCH/other.json"
+cargo test --locked --manifest-path "$ROOT/clients/Cargo.toml" -p freeflow-linux --test xvfb_e2e -- --nocapture
+
+# The whole product with a local model: `freeflow run --live` finds the model
+# server, plans with it, and the client really clicks and types (XTest, on
+# this private display). The model is a stand-in with scripted replies.
+if [ -n "${FREEFLOW_PYTHON:-}" ]; then
+  cargo build --locked --manifest-path "$ROOT/clients/Cargo.toml" -p freeflow-linux
+  CLIENT_DIR=${CARGO_TARGET_DIR:-$ROOT/clients/target}/debug
+  field() { "$FIXTURE_PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$@"; }
+  grid() { # KEY: the control's center on the 0-1000 grid the model uses
+    "$FIXTURE_PYTHON" -c 'import json, sys; x, y = json.load(open(sys.argv[1]))[sys.argv[2]]; print(round(x * 1000 / 1280), round(y * 1000 / 800))' \
+      "$SCRATCH/target.json" "$1"
+  }
+  # A window manager gives windows the focus, as on a real desktop.
+  openbox >"$SCRATCH/openbox.log" 2>&1 &
+  PIDS+=($!)
+  # The confirmation dialog, answered yes; what it was asked is kept.
+  mkdir -p "$SCRATCH/bin" "$SCRATCH/home"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"%s"\n' "$SCRATCH/asked.txt" >"$SCRATCH/bin/zenity"
+  chmod +x "$SCRATCH/bin/zenity"
+  sleep 1
+  before=$(field "$SCRATCH/target.json" pressed)
+  # Four turns: press the button, pick the field, write in it, press Return.
+  "$FREEFLOW_PYTHON" "$ROOT/clients/scripts/fake_ollama.py" --delay "${FREEFLOW_E2E_DELAY:-2.5}" --log "$SCRATCH/ollama.jsonl" \
+    --reply "click $(grid button_at)" \
+    --reply "click $(grid name_at)" \
+    --reply 'type "olá mundo"' \
+    --reply 'press return' \
+    --reply 'done "pressed the button and wrote the name"' >"$SCRATCH/ollama.port" &
+  PIDS+=($!)
+  for _ in $(seq 100); do [ -s "$SCRATCH/ollama.port" ] && break; sleep 0.05; done
+  OLLAMA_PORT=$(sed 's/PORT //' "$SCRATCH/ollama.port")
+  (
+    cd "$SCRATCH/home"
+    env HOME="$SCRATCH/home" PATH="$SCRATCH/bin:$CLIENT_DIR:$PATH" \
+      FREEFLOW_OLLAMA_BASE_URL="http://127.0.0.1:$OLLAMA_PORT/v1" \
+      "$FREEFLOW_PYTHON" -m freeflow.cli run --local-only --live --yes-live --text "press the button and write a name"
+  ) | tee "$SCRATCH/live.log"
+  [ "$(field "$SCRATCH/target.json" pressed)" -gt "$before" ] || { echo "the live run did not press the button" >&2; exit 1; }
+  case "$(field "$SCRATCH/target.json" name)" in
+    *"olá mundo"*) ;;
+    *) echo "the live run did not type into the field" >&2; exit 1 ;;
+  esac
+  # Writing into a field the client names does not ask; Return in it does.
+  grep -q "press return" "$SCRATCH/asked.txt" || { echo "Return ran without asking" >&2; exit 1; }
+  ! grep -q "type " "$SCRATCH/asked.txt" || { echo "asked about plain typing: $(cat "$SCRATCH/asked.txt")" >&2; exit 1; }
+  grep -q '"num_ctx": 8192' "$SCRATCH/ollama.jsonl" && grep -q '"jpeg": true' "$SCRATCH/ollama.jsonl"
+  [ ! -e "$SCRATCH/home/runs" ] || { echo "a run log was written without being asked for" >&2; exit 1; }
+  echo "live run with a local model: ok"
+fi

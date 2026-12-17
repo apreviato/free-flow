@@ -17,7 +17,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = (ROOT / "clients/windows/packaging/build-msi.ps1").read_text(encoding="utf-8")
-LAUNCHER = (ROOT / "clients/windows/packaging/freefall-brain.cmd").read_text(encoding="utf-8")
+LAUNCHER = (ROOT / "clients/windows/packaging/freeflow-brain.cmd").read_text(encoding="utf-8")
 WORKFLOWS = {
     name: (ROOT / ".github/workflows" / name).read_text(encoding="utf-8") for name in ("ci.yml", "release.yml")
 }
@@ -104,13 +104,13 @@ def test_site_packages_is_on_the_embeddable_path_and_pip_runs_on_a_matching_host
 
 
 def test_the_brain_starts_isolated():
-    assert '"%~dp0brain\\python\\python.exe" -I -B -m freefall.cli serve %*' in LAUNCHER
+    assert '"%~dp0brain\\python\\python.exe" -I -B -m freeflow.cli serve %*' in LAUNCHER
 
 
 def test_ci_and_release_build_the_msi_with_a_host_python_of_the_same_minor():
     minor = ".".join(default("PythonVersion").split(".")[:2])
     for name, text in WORKFLOWS.items():
-        assert "FREEFALL_PY_URL" not in text and "FREEFALL_PY_SHA256" not in text, name
+        assert "FREEFLOW_PY_URL" not in text and "FREEFLOW_PY_SHA256" not in text, name
         job = msi_job(text)
         assert "actions/setup-python@" in job, name
         assert f'python-version: "{minor}"' in job, name
@@ -134,7 +134,7 @@ def test_the_windows_lock_matches_the_pins_with_pywin32_and_without_mac_packages
     pins = dmg.check_target_lock("windows")  # raises on any difference
     lock = dmg.parse_lock(dmg.WINDOWS_LOCK.read_text())
     assert set(lock) == set(pins) and lock["pywin32"][0] == "312" and "setuptools" in lock
-    assert not any(n.startswith("pyobjc") for n in lock) and "onnxruntime" not in lock
+    assert not any(n.startswith("pyobjc") for n in lock) and {"onnxruntime", "sounddevice"} <= set(lock)
     # The macOS lock is unchanged: pywin32 only applies on win32.
     assert "pywin32" not in dmg.parse_lock(dmg.LOCK.read_text())
     dmg.check_target_lock("macos")

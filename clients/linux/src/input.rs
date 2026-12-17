@@ -6,11 +6,11 @@
 //! posts system input through XTest (X11) or the RemoteDesktop portal
 //! (Wayland); both use the operations below.
 
-use freefall_client_core::backend::Input;
-use freefall_client_core::lines::Button;
-use freefall_client_core::plan::PlannedEvent;
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
+use freeflow_client_core::backend::Input;
+use freeflow_client_core::lines::Button;
+use freeflow_client_core::plan::{Held, PlannedEvent};
+use freeflow_client_core::privacy::TargetBinding;
+use freeflow_client_core::protocol::Mode;
 
 use crate::keysyms;
 
@@ -76,6 +76,46 @@ pub fn ops(events: &[PlannedEvent]) -> Result<Vec<Op>, String> {
         }
     }
     Ok(out)
+}
+
+/// Post `events` with `send`, and keep `held` up to what went out. They are all
+/// understood before the first goes out. On a failure the session lets go.
+pub fn post(
+    events: &[PlannedEvent],
+    held: &mut Held,
+    send: &mut dyn FnMut(Op) -> Result<(), String>,
+) -> Result<(), String> {
+    let each = events.iter().map(|e| ops(std::slice::from_ref(e)));
+    for (event, ops) in events.iter().zip(each.collect::<Result<Vec<_>, _>>()?) {
+        for op in ops {
+            send(op)?;
+        }
+        held.apply(event);
+    }
+    Ok(())
+}
+
+/// Let go of what is held with `events` (`Held::release_events`, or
+/// `let_go_events` for a stop). Every one is tried.
+pub fn release(
+    events: Vec<PlannedEvent>,
+    held: &mut Held,
+    send: &mut dyn FnMut(Op) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let names = held.names();
+    held.clear();
+    let mut failed = None;
+    for op in ops(&events)? {
+        if let Err(e) = send(op) {
+            failed = Some(e);
+        }
+    }
+    failed.map_or(Ok(names), Err)
+}
+
+/// The keysyms of the keys the agent holds.
+pub fn held_keysyms(held: &Held) -> Vec<u32> {
+    held.keys().iter().filter_map(|k| keysyms::keysym(k).ok()).collect()
 }
 
 pub const BACKGROUND_REFUSAL: &str = "bad_command: background mode on Linux acts on elements only (press #N, type #N, focus #N); pointer and keys need drive mode";
@@ -150,6 +190,45 @@ mod tests {
         );
         assert!(ops(&[PlannedEvent::KeyDown { key: "hyper".into() }]).is_err());
         assert!(ops(&[PlannedEvent::Unicode { text: "\u{7}".into() }]).is_err());
+    }
+
+    #[test]
+    fn what_is_held_is_let_go_of() {
+        let mut held = Held::default();
+        let mut out = Vec::new();
+        let down = [
+            PlannedEvent::KeyDown { key: "shift".into() },
+            PlannedEvent::MouseMove { x: 3.0, y: 4.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseMove { x: 9.0, y: 9.0 },
+        ];
+        post(&down, &mut held, &mut |op| {
+            out.push(op);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(held_keysyms(&held), [0xffe1], "not the user's Shift");
+        out.clear();
+        let names = release(held.let_go_events(), &mut held, &mut |op| {
+            out.push(op);
+            Ok(())
+        });
+        assert_eq!(names.unwrap(), ["shift", "mouse_left"]);
+        assert_eq!(
+            out,
+            [
+                Op::Motion { x: 3.0, y: 4.0 },
+                Op::Button {
+                    button: Button::Left,
+                    press: false
+                },
+                Op::Key {
+                    keysym: 0xffe1,
+                    press: false
+                },
+            ]
+        );
+        assert!(held.is_empty());
     }
 
     #[test]

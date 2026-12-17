@@ -3,9 +3,8 @@
 The v0.2.0 MSI had no setup screens and no Start menu entry: it copied files
 to Program Files and added bin\\ to PATH, so to a new user it looked like
 nothing happened. The installer now shows the license, its progress and a
-last page that names the install folder; a Start menu entry starts the brain
-and asks for tasks through a cmd launcher (no new program); and Apps and
-features lists Freefall. The CI and release msi jobs install the built MSI,
+last page that names the install folder; a Start menu entry opens the app; and
+Apps and features lists FreeFlow. The CI and release msi jobs install the built MSI,
 check all of that and remove it (check-msi.ps1). These tests read the files;
 the MSI is built and installed on Windows in CI.
 """
@@ -16,9 +15,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "clients/windows/packaging"
-WXS_TEXT = (PKG / "Freefall.wxs").read_text(encoding="utf-8")
+WXS_TEXT = (PKG / "FreeFlow.wxs").read_text(encoding="utf-8")
 SCRIPT = (PKG / "build-msi.ps1").read_text(encoding="utf-8")
-START = (PKG / "freefall.cmd").read_text(encoding="utf-8")
 CHECK = (PKG / "check-msi.ps1").read_text(encoding="utf-8")
 WORKFLOWS = {
     name: (ROOT / ".github/workflows" / name).read_text(encoding="utf-8") for name in ("ci.yml", "release.yml")
@@ -33,19 +31,19 @@ def wxs() -> ET.Element:
 
 def test_the_package_keeps_its_identity():
     pkg = wxs().find(f"{W}Package")
-    # The same upgrade code, so a new MSI upgrades the v0.2.0 one in place.
-    assert pkg.get("UpgradeCode") == "8CE23E8A-4ACA-422D-93C7-FC73103F1D20"
-    assert pkg.get("Scope") == "perMachine" and pkg.get("Name") == pkg.get("Manufacturer") == "Freefall"
+    # Never change it: a new MSI upgrades the installed one in place.
+    assert pkg.get("UpgradeCode") == "32479E00-48DB-4876-8691-1A77C62E59AF"
+    assert pkg.get("Scope") == "perMachine" and pkg.get("Name") == pkg.get("Manufacturer") == "FreeFlow"
     assert pkg.find(f"{W}MajorUpgrade") is not None
 
 
-def test_a_start_menu_entry_runs_the_launcher():
+def test_a_start_menu_entry_opens_the_app():
     pkg = wxs().find(f"{W}Package")
     menu = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramMenuFolder"]
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
     (link,) = comp.findall(f"{W}Shortcut")
-    assert link.get("Name") == "Freefall" and link.get("Target") == "[INSTALLFOLDER]freefall.cmd"
+    assert link.get("Name") == "FreeFlow" and link.get("Target") == "[INSTALLFOLDER]bin\\freeflow-app.exe"
     assert link.get("WorkingDirectory") == "INSTALLFOLDER"
     key = comp.find(f"{W}RegistryValue")
     assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43
@@ -53,7 +51,7 @@ def test_a_start_menu_entry_runs_the_launcher():
     assert comp.get("Id") in {r.get("Id") for r in feature.findall(f"{W}ComponentRef")}
 
 
-def test_the_installer_has_pages_and_says_where_freefall_went():
+def test_the_installer_has_pages_and_says_where_freeflow_went():
     pkg = wxs().find(f"{W}Package")
     assert pkg.find(f"{UI}WixUI").get("Id") == "WixUI_Minimal"
     rtf = [v for v in pkg.findall(f"{W}WixVariable") if v.get("Id") == "WixUILicenseRtf"]
@@ -65,11 +63,8 @@ def test_the_installer_has_pages_and_says_where_freefall_went():
     assert len(last.get("Value")) <= 120, "the last page has room for about three short lines"
 
 
-def test_apps_and_features_lists_it_with_links_and_no_modify():
+def test_apps_and_features_lists_it_with_no_modify():
     pkg = wxs().find(f"{W}Package")
-    props = {p.get("Id"): p.get("Value") for p in pkg.findall(f"{W}Property")}
-    assert props["ARPURLINFOABOUT"].startswith("https://github.com/")
-    assert props["ARPHELPLINK"].startswith("https://github.com/")
     # No Modify button: WixUI_Minimal sets ARPNOMODIFY=1 (and so must not be
     # set here, see below); check-msi.ps1 sees the result on Windows.
     assert pkg.find(f"{UI}WixUI").get("Id") == "WixUI_Minimal"
@@ -79,7 +74,7 @@ def test_apps_and_features_lists_it_with_links_and_no_modify():
 # What <ui:WixUI Id="WixUI_Minimal"/> links in from the WiX 5.0.2 UI extension
 # (wixtoolset/wix tag v5.0.2, src/ext/UI/wixlib: WixUI_Minimal.wxs, Common.wxs,
 # Common_Platform.wxi for x64, and the dialogs they reference). A symbol defined
-# both there and in Freefall.wxs fails the link: public msi job on 3008523,
+# both there and in FreeFlow.wxs fails the link: public msi job on 3008523,
 # "WIX0091: Duplicate Property with identifier ARPNOMODIFY". Taken from the
 # sources by following UIRef, DialogRef, Publish and Show references; update it
 # when build-msi.ps1 moves to another WiX version.
@@ -129,7 +124,7 @@ WIXUI_MINIMAL_502 = {
 }
 
 
-def test_freefall_wxs_defines_nothing_wixui_minimal_defines():
+def test_freeflow_wxs_defines_nothing_wixui_minimal_defines():
     assert f'[string] $WixVersion = "{WIXUI_MINIMAL_VERSION}"' in SCRIPT, "re-read the UI wixlib for the new WiX"
     ours = {kind: set() for kind in WIXUI_MINIMAL_502}
     for el in wxs().iter():
@@ -139,7 +134,7 @@ def test_freefall_wxs_defines_nothing_wixui_minimal_defines():
     # SetProperty is a custom action named Set<Id>; the property it sets is not defined.
     clashes = {kind: ours[kind] & WIXUI_MINIMAL_502[kind] for kind in ours}
     assert not any(clashes.values()), clashes
-    assert ours["Property"] == {"ARPURLINFOABOUT", "ARPHELPLINK"}, "the check sees our properties"
+    assert ours["Property"] == set(), "only WixUI_Minimal sets properties"
 
 
 def test_the_build_pins_the_ui_extension_and_passes_the_license():
@@ -149,38 +144,39 @@ def test_the_build_pins_the_ui_extension_and_passes_the_license():
     assert "{\\rtf1\\ansi" in SCRIPT and ".Replace('{', '\\{').Replace('}', '\\}')" in SCRIPT
 
 
-def test_no_new_program_ships_for_the_start_menu():
-    # The only program the build copies in is the client; cmd.exe runs the launchers.
-    copied = re.findall(r"Copy-Item -LiteralPath \(Join-Path [^)]*\"([^\"]+\.exe)\"\)", SCRIPT)
-    assert copied == ["clients\\target\\release\\freefall-windows.exe"]
-    assert 'foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\\freefall-brain.cmd"))' in SCRIPT
+def test_the_app_the_client_and_the_launchers_ship():
+    assert 'foreach ($Program in @("freeflow-app.exe", "freeflow-windows.exe"))' in SCRIPT
+    assert 'foreach ($Launcher in @("freeflow-brain.cmd", "bin\\freeflow.cmd", "bin\\freeflow-brain.cmd"))' in SCRIPT
+    command = (PKG / "bin" / "freeflow.cmd").read_text(encoding="utf-8")
+    assert command.isascii()
+    assert command.splitlines()[-1] == '"%~dp0..\\brain\\python\\python.exe" -I -B -X utf8 -m freeflow.cli %*'
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
 
 
-def test_freefall_brain_cmd_works_by_name_from_path():
-    """Public #1105: in a new CMD window, `freefall-brain.cmd` was "not
+def test_freeflow_brain_cmd_works_by_name_from_path():
+    """Public #1105: in a new CMD window, `freeflow-brain.cmd` was "not
     recognized". The installer puts only bin\\ on PATH, and the brain launcher
-    sits one folder up. bin\\freefall-brain.cmd runs it, and the install check
+    sits one folder up. bin\\freeflow-brain.cmd runs it, and the install check
     finds both commands on the new PATH and starts the brain by name."""
     envs = [e for e in wxs().iter(f"{W}Environment") if e.get("Name") == "PATH"]
     assert [e.get("Value") for e in envs] == ["[INSTALLFOLDER]bin"], "PATH gets bin\\ and nothing else"
     # The machine PATH, taken away on uninstall (public #1131).
     assert envs[0].get("System") == "yes" and envs[0].get("Permanent") == "no"
-    shim = (PKG / "bin" / "freefall-brain.cmd").read_text(encoding="utf-8")
+    shim = (PKG / "bin" / "freeflow-brain.cmd").read_text(encoding="utf-8")
     assert shim.isascii()
     code = [ln.strip() for ln in shim.splitlines() if ln.strip() and not ln.strip().lower().startswith("rem")]
     # The real launcher, one folder up, with every argument (--port and the like).
-    assert code == ["@echo off", '"%~dp0..\\freefall-brain.cmd" %*']
-    brain = (PKG / "freefall-brain.cmd").read_text(encoding="utf-8")
+    assert code == ["@echo off", '"%~dp0..\\freeflow-brain.cmd" %*']
+    brain = (PKG / "freeflow-brain.cmd").read_text(encoding="utf-8")
     assert '"%~dp0brain\\python\\python.exe" -I -B -m' in brain, (
         "resolves from its own folder, wherever it is called from"
     )
     for needle in (
-        '"bin\\freefall-brain.cmd"',
+        '"bin\\freeflow-brain.cmd"',
         '[Environment]::GetEnvironmentVariable("Path", "Machine")',
         "& where.exe $Name",
-        '@("freefall-brain.cmd", "freefall-windows.exe")',
-        'cmd.exe /d /c "freefall-brain.cmd --help"',
+        '@("freeflow.cmd", "freeflow-brain.cmd", "freeflow-windows.exe")',
+        'cmd.exe /d /c "freeflow-brain.cmd --help"',
         "$env:Path = $OldPath",
         # Public #1131: bin\ is on the machine PATH and gone after uninstall;
         # by name, from a folder with no launcher, the installed copy answers.
@@ -193,41 +189,21 @@ def test_freefall_brain_cmd_works_by_name_from_path():
         assert needle in CHECK, needle
 
 
-def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
-    assert START.isascii()
-    lines = [ln.strip() for ln in START.splitlines() if not ln.strip().lower().startswith(("rem", "echo"))]
-    body = "\n".join(lines)
-    # Start the brain only when no brain answers the connection check. The
-    # check runs on fake backends: no input hooks, no screen frame, and no
-    # sharing notice the user would never see (output goes to nul).
-    assert '"%CLIENT%" --fake >nul 2>&1\nif not errorlevel 1 goto ready' in body
-    assert '"%CLIENT%" --fake >nul 2>&1 && goto ready' in body
-    probes = re.findall(r'"%CLIENT%"[^\n]*>nul', body)
-    assert len(probes) == 2 and all("--fake" in p for p in probes), probes
-    # Says plainly, before anything, that the Windows preview does not act yet.
-    notice = START.index("It does not click or type yet.")
-    assert notice < START.index('"%CLIENT%"') and "plans each task and shows what it would do" in START
-    assert 'start "Freefall brain" /min "%HERE%freefall-brain.cmd"' in body
-    # A typed task stays text: delayed expansion, quotes dropped, one argument.
-    assert "setlocal EnableDelayedExpansion" in body and 'set "TASK=!TASK:"=!"' in body
-    assert '"!CLIENT!" --text "!TASK!"' in body
-    assert "--mode" not in body, "the Start menu entry runs in the client's default mode, dry-run"
-
-
 def test_ci_and_release_install_check_and_remove_the_msi():
     for name, text in WORKFLOWS.items():
         job = re.search(r"(?ms)^  msi:\n(.*?)(?=^  [\w-]+:\n|\Z)", text).group(1)
         assert job.index("build-msi.ps1") < job.index("check-msi.ps1"), name
     for needle in (
-        'DisplayName -ceq "Freefall"',
-        "Start Menu\\Programs\\Freefall.lnk",
-        'Join-Path $InstallDir "freefall.cmd"',
+        'DisplayName -ceq "FreeFlow"',
+        "Start Menu\\Programs\\FreeFlow.lnk",
+        'Join-Path $BinDir "freeflow-app.exe"',
+        'cmd.exe /d /c "freeflow.cmd desktop info"',
         "/qn",
         "/l*v",
         "-notin @(0, 3010, 1641)",
-        "still lists Freefall after uninstall",
+        "still lists FreeFlow after uninstall",
         "is still there after uninstall",
-        "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities",
+        "import freeflow.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities",
     ):
         assert needle in CHECK, needle
 

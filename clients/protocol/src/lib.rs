@@ -1,5 +1,5 @@
 //! Client <-> brain wire contract, v1, shared by the Rust clients and the
-//! Rust brain. The source of truth is `protocol/freefall-protocol.v1.json`;
+//! Rust brain. The source of truth is `protocol/freeflow-protocol.v1.json`;
 //! `clients/core/tests/spec.rs` checks the client side of this file against
 //! it and `clients/protocol/tests/spec.rs` the brain side ([`brain`]).
 //!
@@ -8,6 +8,7 @@
 //! every field of every client-to-brain payload.
 
 pub mod brain;
+pub mod mark;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,8 +37,7 @@ pub mod ev {
     pub const MEMORY_SET: &str = "memory.set";
     pub const ROUTINES_SET: &str = "routines.set";
     pub const ANSWER_INSERT: &str = "answer.insert";
-    /// TODO(draw): drawing feedback (docs/draw.md); sent only by clients with
-    /// the `draw` capability, which this client does not have yet.
+    /// What the user did to the drawings (capability `draw`).
     pub const DRAW_EVENT: &str = "draw.event";
     // brain -> client
     pub const SESSION_CREATED: &str = "session.created";
@@ -97,7 +97,7 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+pub const CAPABILITIES: [&str; 6] = ["ax.query", "ax.elements", "waits", "draw", "draw.visible", "open"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -142,14 +142,14 @@ impl Mode {
 /// (ctrl shortcuts on Windows and Linux, cmd on macOS).
 pub const PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
 
-/// The platform a client binary declares, from its name: "freefall-windows/…"
-/// is windows, "freefall-linux/…" linux. Other names (tests) declare none and
+/// The platform a client binary declares, from its name: "freeflow-windows/…"
+/// is windows, "freeflow-linux/…" linux. Other names (tests) declare none and
 /// the brain assumes macOS.
 pub fn platform_of(client_name: &str) -> Option<&'static str> {
     let base = client_name.split('/').next().unwrap_or_default();
     match base {
-        "freefall-windows" => Some("windows"),
-        "freefall-linux" => Some("linux"),
+        "freeflow-windows" => Some("windows"),
+        "freeflow-linux" => Some("linux"),
         _ => None,
     }
 }
@@ -193,6 +193,9 @@ pub struct SessionCreate {
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// With capability `open`: the names of the apps it can open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apps: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -266,7 +269,12 @@ pub struct ClientState {
     pub pointer: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// What Space or Return would press, for the brain's safety gate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ax_focus: Option<AxFocus>,
 }
+
+pub use brain::AxFocus;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct AxElement {
@@ -324,6 +332,9 @@ pub struct SessionCreated {
     pub provider: Option<String>,
     #[serde(default)]
     pub decider: Option<String>,
+    /// The long edge the brain wants frames to have (its `max_edge` setting).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_edge: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -477,10 +488,10 @@ mod tests {
 
     #[test]
     fn platform_comes_from_the_client_binary() {
-        assert_eq!(platform_of("freefall-windows/0.1"), Some("windows"));
-        assert_eq!(platform_of("freefall-linux/0.1"), Some("linux"));
-        assert_eq!(platform_of("freefall-test/0.1"), None);
-        assert_eq!(platform_of("freefall-windows-evil/0.1"), None);
+        assert_eq!(platform_of("freeflow-windows/0.1"), Some("windows"));
+        assert_eq!(platform_of("freeflow-linux/0.1"), Some("linux"));
+        assert_eq!(platform_of("freeflow-test/0.1"), None);
+        assert_eq!(platform_of("freeflow-windows-evil/0.1"), None);
         assert!(PLATFORMS.contains(&"windows"));
     }
 

@@ -2,17 +2,17 @@
 
 Windows: the brain's tests below do not pass on Windows yet. Each one is
 skipped there by name, with the reason, so the Windows job stays required and
-blocks every other test (never the whole job). Tracked in issue #63 (Windows
-and Linux: help wanted) on the public repo. Fix the cause, then delete the line.
+blocks every other test (never the whole job).
+Fix the cause, then delete the line.
 """
 
 from __future__ import annotations
 
+import os
 import sys
+from pathlib import Path
 
 import pytest
-
-ISSUE = "issue #63"
 
 POSIX_UID = "the ChatGPT plan provider calls os.getuid, so it cannot run on Windows"
 POSIX_MODES = "checks POSIX file modes (0700 folders, 0600 files); Windows uses ACLs"
@@ -64,7 +64,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         reason = WINDOWS_KNOWN_FAILURES.get(item.nodeid.split("[", 1)[0].replace("\\", "/"))
         if reason:
-            item.add_marker(pytest.mark.skip(reason=f"Windows: {reason} ({ISSUE})"))
+            item.add_marker(pytest.mark.skip(reason=f"Windows: {reason}"))
 
 
 # Tests may not depend on the OS that runs them through the brain's key names.
@@ -80,22 +80,62 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 GATE_TESTS = ("tests/test_gate_", "tests/test_hold_", "tests/test_safety_tasks_capture.py")
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _no_personal_settings():
+    """The developer's own ~/.config/freeflow/config.toml must not change a test."""
+    from freeflow import config
+
+    patch = pytest.MonkeyPatch()
+    patch.setattr(config, "CONFIG_PATHS", [Path(os.devnull), *config.CONFIG_PATHS[1:]])
+    yield
+    patch.undo()
+
+
 @pytest.fixture(autouse=True)
 def _acting_lock_per_test(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """A live brain takes the acting lock (safety/acting.py): each test gets
     its own, never the one in the real home folder."""
-    from freefall.safety import acting
+    from freeflow.safety import acting
 
     path = tmp_path_factory.mktemp("acting") / acting.FILE_NAME
     monkeypatch.setattr(acting, "lock_path", lambda: path)
 
 
 @pytest.fixture(autouse=True)
+def _no_real_local_models(monkeypatch: pytest.MonkeyPatch):
+    """A developer's own Ollama or LM Studio must not change a result: their
+    usual ports count as not running, unless the test brings a transport."""
+    from freeflow import local_models
+
+    real = local_models.probe
+
+    def probe(vendor, cfg, transport=None):
+        url = cfg.base_url_unchecked(vendor)
+        if transport is None and url.endswith((":11434/v1", ":1234/v1", ":8080/v1", ":8000/v1")):
+            return local_models.ServerState(vendor, url, False, problem=f"not running ({url})")
+        return real(vendor, cfg, transport)
+
+    monkeypatch.setattr(local_models, "probe", probe)
+    local_models.forget()
+
+
+@pytest.fixture(autouse=True)
+def _runs_stay_in_python(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    """`freeflow run` goes through the native desktop client on Linux, and on
+    Windows when one is built. The tests of the Python path must run on every
+    OS, and none may start a real client. test_native_client.py tests the rest."""
+    if "test_native_client" not in request.node.nodeid:
+        from freeflow import native
+
+        monkeypatch.setattr(native, "wanted", lambda args: False)
+
+
+@pytest.fixture(autouse=True)
 def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     import brain_host
 
-    from freefall.safety import gate
-    from freefall.safety.gate import SafetyGate
+    from freeflow.safety import gate
+    from freeflow.safety.gate import SafetyGate
 
     gate_test = request.node.nodeid.replace("\\", "/").startswith(GATE_TESTS)
     if gate_test:

@@ -3,9 +3,9 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
-use freefall_client_core::backend::AxAction;
-use freefall_client_core::privacy::{AxNode, TargetBinding};
-use freefall_client_core::protocol::AxElement;
+use freeflow_client_core::backend::AxAction;
+use freeflow_client_core::privacy::{AxNode, TargetBinding};
+use freeflow_client_core::protocol::AxElement;
 
 /// UIA_*ControlTypeId values.
 pub mod control {
@@ -27,6 +27,22 @@ pub mod control {
     pub const DOCUMENT: i32 = 50030;
     pub const SPLIT_BUTTON: i32 = 50031;
     pub const WINDOW: i32 = 50032;
+}
+
+/// Whether a program is the search box of the Start menu: Windows' own, in the
+/// folder only Windows writes to. Return there opens the best match, as in
+/// Spotlight, and sends nothing; and it cannot ask first, because the menu
+/// closes as soon as a dialog takes the focus. Its box has a translated name,
+/// so the program is what tells it apart (the brain knows it as the role
+/// `AXSearchField`).
+pub fn is_start_search(image: &str, windows_dir: &str) -> bool {
+    let image = image.to_lowercase().replace('/', "\\");
+    let apps = format!("{}\\systemapps\\", windows_dir.to_lowercase().trim_end_matches('\\'));
+    let Some(inside) = image.strip_prefix(&apps).filter(|_| !windows_dir.is_empty()) else {
+        return false;
+    };
+    let name = inside.rsplit('\\').next().unwrap_or_default();
+    !inside.contains("..") && matches!(name, "searchhost.exe" | "searchapp.exe" | "startmenuexperiencehost.exe")
 }
 
 pub fn role(control_type: i32) -> &'static str {
@@ -63,8 +79,9 @@ pub mod property {
     pub const AUTOMATION_ID: i32 = 30011;
     pub const HELP_TEXT: i32 = 30013;
     pub const IS_PASSWORD: i32 = 30019;
+    pub const IS_OFFSCREEN: i32 = 30022;
 
-    pub const CACHED: [i32; 8] = [
+    pub const CACHED: [i32; 9] = [
         BOUNDING_RECTANGLE,
         PROCESS_ID,
         CONTROL_TYPE,
@@ -73,6 +90,7 @@ pub mod property {
         AUTOMATION_ID,
         HELP_TEXT,
         IS_PASSWORD,
+        IS_OFFSCREEN,
     ];
 }
 
@@ -283,7 +301,27 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall_client_core::privacy::element_table;
+    use freeflow_client_core::privacy::element_table;
+
+    #[test]
+    fn only_windows_own_start_search_counts_as_one() {
+        let dir = r"C:\windows";
+        for path in [
+            r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\SearchHost.exe",
+            r"C:\Windows\SystemApps\Microsoft.Windows.Search_cw5n1h2txyewy\SearchApp.exe",
+        ] {
+            assert!(is_start_search(path, dir), "{path}");
+        }
+        for path in [
+            r"C:\Users\me\SearchHost.exe",
+            r"C:\Windows\SystemApps\..\Temp\SearchHost.exe",
+            r"C:\Windows\SystemApps\Other\Chat.exe",
+            r"C:\Windows\notepad.exe",
+        ] {
+            assert!(!is_start_search(path, dir), "{path}");
+        }
+        assert!(!is_start_search(r"\systemapps\searchhost.exe", ""));
+    }
 
     #[test]
     fn a_document_is_not_a_text_field() {

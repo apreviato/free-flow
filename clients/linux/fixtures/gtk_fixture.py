@@ -22,7 +22,7 @@ SECRET = "hunter2-not-for-the-model"
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("status")
-    p.add_argument("--name", default="freefall-fixture")
+    p.add_argument("--name", default="freeflow-fixture")
     p.add_argument("--color", default="#2050c0")
     p.add_argument("--at", nargs=2, type=int, default=[100, 100])
     a = p.parse_args()
@@ -45,7 +45,7 @@ def main():
             json.dump(state, f)
         os.replace(tmp, a.status)
 
-    win = Gtk.Window(title=f"Freefall Fixture {a.name}")
+    win = Gtk.Window(title=f"FreeFlow Fixture {a.name}")
     win.set_default_size(400, 300)
     win.move(*a.at)
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -81,6 +81,22 @@ def main():
     button.connect("focus-in-event", focused, "Press me")
     for w in (name, password, button, counter):
         box.pack_start(w, False, False, 0)
+
+    def placed(*_):
+        """Where the controls are on the screen, for a test that clicks."""
+        _, left, top = win.get_window().get_origin()
+        for key, w in (("name_at", name), ("button_at", button)):
+            r = w.get_allocation()
+            state[key] = [left + r.x + r.width // 2, top + r.y + r.height // 2]
+        save()
+
+    win.connect("size-allocate", lambda *_: GLib.idle_add(placed))
+
+    def moved(*_):
+        GLib.idle_add(placed)
+        return False
+
+    win.connect("configure-event", moved)
     win.connect("destroy", Gtk.main_quit)
     win.show_all()
     save()

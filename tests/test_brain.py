@@ -1,17 +1,18 @@
 import asyncio
 from unittest.mock import patch
 
-from freefall.act.ax import AXElement
-from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
-from freefall.brain import Brain, BrainConfig, timing_table
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.types import DisplayGeometry, Frame
+from freeflow.act.ax import AXElement
+from freeflow.act.executor import Executor
+from freeflow.act.quartz import DryRunBackend
+from freeflow.brain import Brain, BrainConfig, timing_table
+from freeflow.brain.loop import MORE_WAYS
+from freeflow.capture.ring import FrameRing
+from freeflow.clock import SessionClock
+from freeflow.decide.fake import FakeDecider
+from freeflow.providers.fake import FakeProvider
+from freeflow.safety.gate import SafetyGate
+from freeflow.safety.killswitch import KillSwitch
+from freeflow.types import DisplayGeometry, Frame
 
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
 
@@ -276,7 +277,7 @@ def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
 
 
 def test_missing_step_done_probability_is_unverified():
-    from freefall.decide.base import Answer
+    from freeflow.decide.base import Answer
 
     class NoProbability(FakeDecider):
         async def decide(self, questions, **kwargs):
@@ -360,8 +361,8 @@ def test_the_same_actions_three_turns_running_stop_the_run():
     """#95: a click that does nothing used to be posted every turn until max_turns."""
     brain, provider, backend, _ = _live("click 746 519\n")
     result = asyncio.run(brain.run("open the video"))
-    assert result.status == "stuck" and result.turns == 3
-    assert len(provider.calls) == 3 and _clicks(backend) == 2  # the third copy never ran
+    assert result.status == "stuck" and result.turns == 3 + MORE_WAYS
+    assert len(provider.calls) == 3 + MORE_WAYS and _clicks(backend) == 2  # the third copy never ran
     assert "click 746 519" in result.error
     # The model was told before its third turn.
     assert "exactly the same actions as last turn: click 746 519" in provider.calls[2]["messages"][1].content
@@ -438,7 +439,7 @@ def test_the_same_click_stops_once_the_screen_stops_changing():
     brain.executor.execute = execute
     result = asyncio.run(brain.run("finish the setup wizard"))
     # Clicks 1-2 turn pages, click 3 changes nothing (warned), the 4th copy is skipped.
-    assert result.status == "stuck" and result.turns == 4 and _clicks(backend) == 3
+    assert result.status == "stuck" and result.turns == 4 + MORE_WAYS and _clicks(backend) == 3
     assert "exactly the same actions as last turn: click 900 700" in provider.calls[3]["messages"][1].content
     assert not any("exactly the same actions" in c["messages"][1].content for c in provider.calls[:3])
 
@@ -446,7 +447,7 @@ def test_the_same_click_stops_once_the_screen_stops_changing():
 def test_scrolling_that_changes_nothing_is_stuck():
     brain, provider, backend, _ = _live("scroll 640 400 0 500\n")
     result = asyncio.run(brain.run("find the pricing table"))
-    assert result.status == "stuck" and result.turns == 3
+    assert result.status == "stuck" and result.turns == 3 + MORE_WAYS
 
 
 def test_press_return_with_no_screen_change_gives_actionable_feedback():

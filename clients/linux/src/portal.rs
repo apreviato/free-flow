@@ -11,7 +11,7 @@
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
-use freefall_client_core::privacy::{TargetBinding, WindowInfo};
+use freeflow_client_core::privacy::{TargetBinding, WindowInfo};
 
 pub const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 pub const OBJECT: &str = "/org/freedesktop/portal/desktop";

@@ -19,20 +19,20 @@ import time
 
 import pytest
 
-from freefall.act.executor import Executor, ExecResult
-from freefall.act.quartz import DryRunBackend
-from freefall.brain import Brain, BrainConfig
-from freefall.brain.loop import ANSWER_GRACE_S, RETURN_KEYCODES, ActionTiming
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.elements import parse_table
+from freeflow.act.executor import Executor, ExecResult
+from freeflow.act.quartz import DryRunBackend
+from freeflow.brain import Brain, BrainConfig
+from freeflow.brain.loop import ANSWER_GRACE_S, RETURN_KEYCODES, ActionTiming
+from freeflow.capture.ring import FrameRing
+from freeflow.clock import SessionClock
+from freeflow.commands import parse_line
+from freeflow.decide.fake import FakeDecider
+from freeflow.elements import parse_table
 from coarse_clock import as_windows_clock
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import AX_FOCUS_FAILED, SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.types import Frame
+from freeflow.providers.fake import FakeProvider
+from freeflow.safety.gate import AX_FOCUS_FAILED, SafetyGate
+from freeflow.safety.killswitch import KillSwitch
+from freeflow.types import Frame
 
 from brain_host import as_brain_host
 from test_brain import DISPLAY
@@ -476,6 +476,7 @@ class LabelSession:
         self.brain_ref = brain_ref
         self.on_label = on_label
         self.mode, self.local, self.cmd_id = "background", False, "c_000000000001"
+        self.platform = None
         self.posted: list[dict] = []
         self.acted: list = []
         self.action_times: list = []
@@ -494,7 +495,7 @@ class LabelSession:
 
 @pytest.mark.parametrize("how", [None, "stop", "interrupt"])
 def test_a_stop_while_the_label_goes_out_posts_nothing(how):
-    from freefall.server.dispatch import WireSink
+    from freeflow.server.dispatch import WireSink
 
     holder = {}
     brain, gate, _, ks = build()
@@ -514,8 +515,8 @@ def test_a_stop_while_the_label_goes_out_posts_nothing(how):
 
 
 def test_the_session_brain_gives_its_sink_the_stop_check():
-    from freefall.config import Config
-    from freefall.server.session import Session
+    from freeflow.config import Config
+    from freeflow.server.session import Session
 
     b = Session(Config(provider="fake", decider="fake")).brain()
     assert b.executor.stopping == b._stopping

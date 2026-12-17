@@ -4,12 +4,16 @@
 
 use std::ffi::c_void;
 
-use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
+use freeflow_client_core::privacy::{ProcessProbe, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    TokenIntegrityLevel,
+};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    QueryFullProcessImageNameW, WaitForSingleObject,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
@@ -62,6 +66,46 @@ pub fn start_time(pid: u32) -> Option<u64> {
     unsafe { GetProcessTimes(p.0, &mut created, &mut exited, &mut kernel, &mut user) }.ok()?;
     let t = winlist::filetime(created.dwLowDateTime, created.dwHighDateTime);
     (t != 0).then_some(t)
+}
+
+/// How much a process may do (its integrity level); None when Windows does not
+/// tell, which is so for a program with more rights than this one.
+fn rights(process: HANDLE) -> Option<u32> {
+    let mut token = HANDLE::default();
+    // SAFETY: a valid process handle and out pointer; the token is closed below.
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.ok()?;
+    let token = Process(token);
+    let mut buf = [0u64; 16];
+    let mut len = 0;
+    // SAFETY: an aligned buffer of the size given. The label and the SID it
+    // points to are inside it, and it outlives both reads.
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr().cast()),
+            size_of_val(&buf) as u32,
+            &mut len,
+        )
+        .ok()?;
+        let label = &*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let last = (*GetSidSubAuthorityCount(label.Label.Sid)).checked_sub(1)?;
+        Some(*GetSidSubAuthority(label.Label.Sid, last as u32))
+    }
+}
+
+/// Windows delivers this program's clicks and keys to windows of `pid`.
+pub fn takes_input(pid: u32) -> bool {
+    // SAFETY: the pseudo handle of this process needs no closing.
+    let ours = rights(unsafe { GetCurrentProcess() });
+    let Some(p) = open(pid) else {
+        return true; // gone, or the system's own: not known to refuse
+    };
+    match (rights(p.0), ours) {
+        (Some(theirs), Some(ours)) => theirs <= ours,
+        (None, _) => false,
+        _ => true,
+    }
 }
 
 /// [`start_time`] remembered per pid for one read (a tree has thousands of

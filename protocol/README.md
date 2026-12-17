@@ -1,6 +1,6 @@
-# Freefall protocol
+# FreeFlow protocol
 
-`freefall-protocol.v1.json` is the client-brain wire contract as JSON Schema
+`freeflow-protocol.v1.json` is the client-brain wire contract as JSON Schema
 (draft 2020-12). One WebSocket per session at `ws://127.0.0.1:8765/v1/session`.
 Each text frame is one JSON envelope `{type, id, session, ts, data}` and
 validates against the schema; binary frames carry media with a 13-byte header
@@ -16,8 +16,9 @@ validates against the schema; binary frames carry media with a 13-byte header
 - `x-media`, `x-modes` (`dry-run` is the default), `x-capabilities`,
   `x-client-errors` and `x-observed-via`: the enumerations clients share.
 - `x-draw`: drawing on screen (shapes, ink, the answer card): the lines, options,
-  limits and user controls. The macOS client implements it; Windows and Linux
-  are marked TODO there and do not send the `draw` capability yet.
+  limits and user controls. The macOS client implements all of it; the Windows
+  and Linux clients draw the shapes and the answer card (`x-clients`), and
+  send the `draw` capability only when FreeFlow's desktop app runs them.
 
 Unknown fields are rejected (`additionalProperties: false`), so a field added
 on one side and not here fails the tests.
@@ -61,6 +62,14 @@ on one side and not here fails the tests.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
+## A task that is still being said
+
+A client that writes down speech as it comes sends `input.text.append` with
+`more: true`: `text` is everything said so far, and the task starts on it. Each
+later one replaces the task's words, and the model sees them at its next step.
+The last one has `more: false`. The task cannot end in between, and waits at
+most 20 seconds for the next words.
+
 ## Saved routines
 
 A client that owns local routines advertises `routines` in `session.create`.
@@ -85,3 +94,12 @@ confirmation and client acknowledgment. An unresolved step passes the
 original request and progress to the configured planner. A denial, a stop
 or an uncertain acknowledgment ends the run. Guide never acts. Clients
 without this capability keep the ordinary task flow.
+
+## Opening apps by name
+
+A client with capability `open` sends the names of the installed apps in
+`session.create` (`apps`), and the model writes `open "Name"`. The client opens
+the app that the name means, waits until its window is in front and answers
+with `observed.opened_app`. When no app fits, the error is `open_not_found:`
+with the closest names, and the model tries again. The Windows client has it,
+for the full screen only; Private mode names no other app.

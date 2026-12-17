@@ -1,15 +1,18 @@
 //! The real Windows backends. Compiled on Windows only; every decision they
 //! make lives in the OS-neutral modules next to this one, tested on any OS.
 
+pub mod apps;
 pub mod ax;
 pub mod capture;
+pub mod confirm;
+pub mod focus;
 pub mod input;
 pub mod jpeg;
 pub mod monitor;
 pub mod probe;
 
-use freefall_client_core::backend::Backends;
-use freefall_client_core::privacy::TargetBinding;
+use freeflow_client_core::backend::Backends;
+use freeflow_client_core::privacy::TargetBinding;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
@@ -37,12 +40,14 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
 }
 
 /// Capture, UI Automation, input and the process probe. `target` is the
-/// bound instance in Private mode; None for full screen.
-pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {
+/// bound instance in Private mode; None for full screen. `border`: Windows
+/// marks what is shared; the desktop app does that itself.
+pub fn backends(target: Option<TargetBinding>, background: bool, border: bool) -> Result<Backends, String> {
     Ok(Backends {
-        capture: Box::new(capture::WinCapture::new(target)?),
+        capture: Box::new(capture::WinCapture::new(target, border)?),
         ax: Box::new(ax::WinAx::new(background)?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
+        apps: Some(Box::new(apps::WinApps)),
     })
 }

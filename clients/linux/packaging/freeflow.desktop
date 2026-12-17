@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=FreeFlow
+Comment=Say or write what your computer should do
+Exec=freeflow-app
+Icon=freeflow
+Terminal=false
+StartupWMClass=freeflow
+Categories=Utility;

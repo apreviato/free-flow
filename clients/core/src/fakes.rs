@@ -21,6 +21,7 @@ pub struct FakeCapture {
     /// The owner the next frames report (Private mode). None = full screen.
     pub owner: Option<TargetBinding>,
     pub grabs: Rc<RefCell<u32>>,
+    pub max_edge: Rc<RefCell<u32>>,
 }
 
 impl FakeCapture {
@@ -36,6 +37,7 @@ impl FakeCapture {
             windows: Vec::new(),
             owner: None,
             grabs: Rc::new(RefCell::new(0)),
+            max_edge: Rc::new(RefCell::new(0)),
         }
     }
 }
@@ -47,6 +49,9 @@ impl Default for FakeCapture {
 }
 
 impl Capture for FakeCapture {
+    fn set_max_edge(&mut self, px: u32) {
+        *self.max_edge.borrow_mut() = px;
+    }
     fn displays(&self) -> Vec<DisplayInfo> {
         vec![self.display.clone()]
     }
@@ -80,9 +85,17 @@ pub struct FakeAccessibility {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
+    /// Whose window is in front, for full-screen sessions; None: not read.
+    pub front: Option<TargetBinding>,
 }
 
 impl Accessibility for FakeAccessibility {
+    fn reads_front(&self) -> bool {
+        self.front.is_some()
+    }
+    fn front(&mut self, _region: [f64; 4], _frame: [u32; 2]) -> Option<(TargetBinding, Vec<AxNode>)> {
+        self.front.map(|target| (target, self.tree.borrow().clone()))
+    }
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
         Ok(self.tree.borrow().clone())
@@ -177,6 +190,7 @@ impl ProcessProbe for FakeProbe {
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
+    pub max_edge: Rc<RefCell<u32>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
@@ -205,6 +219,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let input = FakeInput::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
+        max_edge: capture.max_edge.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
@@ -220,6 +235,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             ax: Box::new(ax),
             input: Box::new(input),
             probe: Box::new(probe),
+            apps: None,
         },
         handles,
     )

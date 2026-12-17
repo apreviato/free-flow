@@ -9,12 +9,17 @@
 //! system's own live indicator, next to the client's disclosure line.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Capture, Frame};
-use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
-use freefall_client_core::protocol::DisplayInfo;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use freeflow_client_core::backend::{Capture, Frame};
+use freeflow_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
+use freeflow_client_core::protocol::DisplayInfo;
+use freeflow_client_core::scale::DEFAULT_MAX_EDGE;
+use windows::Foundation::TypedEventHandler;
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
@@ -30,7 +35,7 @@ use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, H
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
-use windows::core::{BOOL, Interface};
+use windows::core::{BOOL, IInspectable, Interface};
 
 use super::jpeg::Jpeg;
 use super::probe;
@@ -124,34 +129,70 @@ impl D3d {
     }
 }
 
+/// One buffer waits here as the newest frame, one is being replaced, one is
+/// free for the next.
+const BUFFERS: i32 = 3;
+
+/// The newest frame, not read yet. Frames are taken as they come: once every
+/// buffer holds one, Windows drops the later ones, and the picture after a
+/// click would be one from before it.
+type Newest = Arc<Mutex<Option<Direct3D11CaptureFrame>>>;
+
+fn take(newest: &Newest, with: Option<Direct3D11CaptureFrame>) -> Option<Direct3D11CaptureFrame> {
+    std::mem::replace(&mut *newest.lock().unwrap_or_else(PoisonError::into_inner), with)
+}
+
 /// One open capture: an item (monitor or window), its frame pool and session,
 /// and the last frame (Windows only sends a frame when something changed).
 struct Stream {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     size: SizeInt32,
+    newest: Newest,
     last: Option<Bgra>,
+    /// `last` came with the latest call.
+    changed: bool,
 }
 
 impl Stream {
-    fn open(d3d: &D3d, item: GraphicsCaptureItem) -> Result<Stream, String> {
+    fn open(d3d: &D3d, item: GraphicsCaptureItem, border: bool) -> Result<Stream, String> {
         let size = item.Size().map_err(err("item size"))?;
-        let pool =
-            Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, 2, size).map_err(err("frame pool"))?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, BUFFERS, size)
+            .map_err(err("frame pool"))?;
         let session = pool.CreateCaptureSession(&item).map_err(err("session"))?;
+        if !border {
+            // Older than Windows 11: the border stays.
+            let _ = session.SetIsBorderRequired(false);
+        }
+        let newest = Newest::default();
+        let keep = newest.clone();
+        pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(
+            move |pool, _| {
+                if let Some(pool) = pool.as_ref()
+                    && let Ok(f) = pool.TryGetNextFrame()
+                    && let Some(old) = take(&keep, Some(f))
+                {
+                    let _ = old.Close();
+                }
+                Ok(())
+            },
+        ))
+        .map_err(err("frame events"))?;
         session.StartCapture().map_err(err("start"))?;
         Ok(Stream {
             pool,
             session,
             size,
+            newest,
             last: None,
+            changed: false,
         })
     }
 
-    /// The newest frame: drain what Windows queued, keep the last, read it
-    /// back. Waits for the first frame; later, an unchanged screen reuses the
+    /// The newest frame, read back. Waits for the first frame; later, an unchanged screen reuses the
     /// previous one.
     fn latest(&mut self, d3d: &D3d) -> Result<&Bgra, String> {
+        self.changed = false;
         let deadline = Instant::now()
             + if self.last.is_none() {
                 FIRST_FRAME_WAIT
@@ -159,13 +200,7 @@ impl Stream {
                 Duration::ZERO
             };
         loop {
-            let mut newest = None;
-            while let Ok(f) = self.pool.TryGetNextFrame() {
-                if let Some(old) = newest.replace(f) {
-                    let _ = old.Close();
-                }
-            }
-            if let Some(f) = newest {
+            if let Some(f) = take(&self.newest, None) {
                 let content = f.ContentSize().map_err(err("content size"))?;
                 if !frame::has_pixels(content.Width, content.Height) {
                     // A minimized or mid-resize window sends an empty frame:
@@ -182,11 +217,12 @@ impl Stream {
                     if content.Width != self.size.Width || content.Height != self.size.Height {
                         // The window or monitor changed size: new buffers for the next frames.
                         self.pool
-                            .Recreate(&d3d.winrt, FORMAT, 2, content)
+                            .Recreate(&d3d.winrt, FORMAT, BUFFERS, content)
                             .map_err(err("recreate"))?;
                         self.size = content;
                     }
                     self.last = Some(img?);
+                    self.changed = true;
                 }
             }
             if self.last.is_some() || Instant::now() >= deadline {
@@ -204,6 +240,9 @@ impl Drop for Stream {
     fn drop(&mut self) {
         let _ = self.session.Close();
         let _ = self.pool.Close();
+        if let Some(f) = take(&self.newest, None) {
+            let _ = f.Close();
+        }
     }
 }
 
@@ -251,10 +290,16 @@ pub struct WinCapture {
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
+    max_edge: u32,
+    /// Windows draws its own border around what is shared.
+    border: bool,
+    /// The last full-screen frame and what it shows: sent again while the
+    /// screen does not change.
+    sent: Option<(u32, [f64; 4], u32, Frame)>,
 }
 
 impl WinCapture {
-    pub fn new(target: Option<TargetBinding>) -> Result<WinCapture, String> {
+    pub fn new(target: Option<TargetBinding>, border: bool) -> Result<WinCapture, String> {
         if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
             return Err("capture: Windows.Graphics.Capture is not supported here (Windows 10 1903 or later)".into());
         }
@@ -268,6 +313,9 @@ impl WinCapture {
             monitors,
             streams: HashMap::new(),
             target,
+            max_edge: DEFAULT_MAX_EDGE,
+            border,
+            sent: None,
         })
     }
 
@@ -304,7 +352,7 @@ impl WinCapture {
             // SAFETY: a monitor handle from EnumDisplayMonitors.
             let item: GraphicsCaptureItem =
                 unsafe { Self::interop()?.CreateForMonitor(m.handle) }.map_err(err("monitor item"))?;
-            self.streams.insert(key, Stream::open(&self.d3d, item)?);
+            self.streams.insert(key, Stream::open(&self.d3d, item, self.border)?);
         }
         let d3d = &self.d3d;
         let img = self.streams.get_mut(&key).unwrap().latest(d3d)?;
@@ -316,14 +364,14 @@ impl WinCapture {
             // SAFETY: a top-level window handle of the bound target, checked by the caller.
             let item: GraphicsCaptureItem =
                 unsafe { Self::interop()?.CreateForWindow(probe::hwnd(hwnd)) }.map_err(err("window item"))?;
-            self.streams.insert(hwnd, Stream::open(&self.d3d, item)?);
+            self.streams.insert(hwnd, Stream::open(&self.d3d, item, self.border)?);
         }
         let d3d = &self.d3d;
         self.streams.get_mut(&hwnd).unwrap().latest(d3d)
     }
 
     fn encode(&self, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
-        let img = frame::downscale(img, frame::MAX_WIDTH);
+        let img = frame::downscale(img, self.max_edge);
         Ok(Frame {
             jpeg: self.jpeg.encode(&img)?,
             width: img.width,
@@ -344,6 +392,10 @@ fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 impl Capture for WinCapture {
     fn refresh(&mut self) {
         self.refresh_layout();
+    }
+
+    fn set_max_edge(&mut self, px: u32) {
+        self.max_edge = px;
     }
 
     fn displays(&self) -> Vec<DisplayInfo> {
@@ -380,9 +432,19 @@ impl Capture for WinCapture {
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
-            let (img, rect) = self.monitor_stream(display)?;
+            let (_, rect) = self.monitor_stream(display)?;
+            let stream = &self.streams[&-(display as isize)];
+            if !stream.changed
+                && let Some((d, region, edge, frame)) = &self.sent
+                && (*d, *region, *edge) == (display, plan.region, self.max_edge)
+            {
+                return Ok(frame.clone());
+            }
+            let img = stream.last.as_ref().ok_or("capture: no frame")?;
             let img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
-            return self.encode(img, None);
+            let frame = self.encode(img, None)?;
+            self.sent = Some((display, plan.region, self.max_edge, frame.clone()));
+            return Ok(frame);
         };
         // Private mode: only the bound instance's own windows, each from its
         // own capture item. Anything missing fails closed.
@@ -434,5 +496,23 @@ impl Capture for WinCapture {
             .collect();
         let img = frame::composite(plan.region, &layers);
         self.encode(img, Some(target))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Windows lets a desktop program leave its border out without asking.
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn the_border_is_off_only_when_it_is_not_wanted() {
+        let d3d = D3d::new().unwrap();
+        for border in [true, false] {
+            // SAFETY: the handle comes from the enumeration just made.
+            let item = unsafe { WinCapture::interop().unwrap().CreateForMonitor(monitors()[0].handle) }.unwrap();
+            let stream = Stream::open(&d3d, item, border).unwrap();
+            assert_eq!(stream.session.IsBorderRequired().unwrap(), border);
+        }
     }
 }

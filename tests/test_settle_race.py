@@ -1,4 +1,4 @@
-"""_settle and the frame that beats the acknowledgement (docs/perf.md, "Two-tier safety check").
+"""_settle and the frame that beats the acknowledgement.
 
 A client's next frame can reach the brain before the acknowledgement of the
 input it shows. That frame differs from the one before, the next one does
@@ -17,12 +17,12 @@ from io import BytesIO
 from PIL import Image
 
 from brain_host import as_brain_host
-from freefall.act.executor import ExecResult
-from freefall.capture.ring import META_GRACE_S, FrameRing, shows_after
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.server.session import HEADER
-from freefall.types import Frame
+from freeflow.act.executor import ExecResult
+from freeflow.capture.ring import META_GRACE_S, FrameRing, shows_after
+from freeflow.decide.fake import FakeDecider
+from freeflow.providers.fake import FakeProvider
+from freeflow.server.session import HEADER
+from freeflow.types import Frame
 from test_server import client, send, until
 
 TIMEOUT = 1.5
@@ -47,9 +47,9 @@ def click_then_done(monkeypatch):
             for line in ("click 10 10", 'done "clicked"'):
                 yield line + "\n"
 
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setattr("freeflow.server.session.get_provider", lambda *_: Planner())
     monkeypatch.setattr(
-        "freefall.server.session.get_decider",
+        "freeflow.server.session.get_decider",
         lambda *_: FakeDecider({"step_done": 0.95, "risk": 0, "needs_replan": 0.05}),
     )
 

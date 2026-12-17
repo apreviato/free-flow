@@ -8,13 +8,13 @@ import json
 import httpx
 import pytest
 
-from freefall.brain import RunResult
-from freefall.config import Config
-from freefall.providers import get_provider
-from freefall.providers.base import Message, ProviderError
-from freefall.redact import error_text
-from freefall.server.session import failure_message
-from freefall.types import Frame
+from freeflow.brain import RunResult
+from freeflow.config import Config
+from freeflow.providers import get_provider
+from freeflow.providers.base import Message, ProviderError
+from freeflow.redact import error_text
+from freeflow.server.session import failure_message
+from freeflow.types import Frame
 
 import test_brain
 
@@ -138,7 +138,7 @@ def test_brain_names_the_model_when_its_call_fails(monkeypatch):
     assert result.status == "error" and result.failed_model == "fake:scripted"
     assert result.error == "ConnectError: refused, key [redacted] (llm.example)"
     message = failure_message(result)
-    assert message == "Model call failed (fake:scripted): ConnectError: refused, key [redacted] (llm.example)"
+    assert message == "The model did not work (fake:scripted): ConnectError: refused, key [redacted] (llm.example)"
     assert "verification" not in message
 
 

@@ -2,18 +2,18 @@
 //! records. Pure: no Win32 calls, so it is tested on any OS.
 //!
 //! Ported from the Windows port in the aievolutionpl/Voice-control-agent fork
-//! of Freefall, file `src/freefall/act/windows.py`, MIT licensed
+//! of FreeFlow, file `src/freeflow/act/windows.py`, MIT licensed
 //! (<https://github.com/aievolutionpl/Voice-control-agent/blob/main/LICENSE>):
 //! the virtual-key table, extended keys,
 //! the 65536-unit absolute pointer mapping, Unicode typing as UTF-16 units and
 //! the wheel range check.
 //!
 //! SendInput posts system input: it moves the user's pointer and goes to the
-//! foreground window. Freefall uses it only in drive mode. Background mode
+//! foreground window. FreeFlow uses it only in drive mode. Background mode
 //! acts through UI Automation patterns on the bound target instead.
 
-use freefall_client_core::lines::Button;
-use freefall_client_core::plan::{Held, PlannedEvent};
+use freeflow_client_core::lines::Button;
+use freeflow_client_core::plan::{Held, PlannedEvent};
 
 pub const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
 pub const KEYEVENTF_KEYUP: u32 = 0x0002;
@@ -111,8 +111,14 @@ pub fn virtual_key(key: &str) -> Result<Vk, String> {
     let mut chars = k.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) if c.is_ascii_alphanumeric() => Ok(Vk::Code(c.to_ascii_uppercase() as u16)),
+        // These have a key of their own on every layout, also where the sign on
+        // it needs Shift: ctrl+= and ctrl+- zoom.
+        (Some('=' | '+'), None) => Ok(Vk::Code(0xBB)),
+        (Some(','), None) => Ok(Vk::Code(0xBC)),
+        (Some('-'), None) => Ok(Vk::Code(0xBD)),
+        (Some('.'), None) => Ok(Vk::Code(0xBE)),
         (Some(c), None) => Ok(Vk::NeedsLayout(c)),
-        _ => Err(format!("unsupported Windows key: {key}")),
+        _ => Err(format!("bad_command: there is no key {key} here")),
     }
 }
 
@@ -291,7 +297,7 @@ fn buttons(b: Button) -> (u32, u32) {
 
 /// `dwExtraInfo` of every INPUT record the agent sends: the low-level hooks
 /// see it and the arbiter ignores the agent's own input.
-pub const EXTRA_INFO: usize = freefall_client_core::safety::EVENT_TAG as usize;
+pub const EXTRA_INFO: usize = freeflow_client_core::safety::EVENT_TAG as usize;
 
 /// Drive mode never starts while the user holds Shift, Ctrl, Alt or Win:
 /// plain agent input would combine with it into another shortcut.
@@ -300,7 +306,7 @@ pub const EXTRA_INFO: usize = freefall_client_core::safety::EVENT_TAG as usize;
 /// ([`held_vks`]) and are left out.
 pub fn modifier_guard(is_down: &dyn Fn(u16) -> bool, agent_holds: &[u16]) -> Result<(), String> {
     if MODIFIER_VKS.iter().any(|vk| !agent_holds.contains(vk) && is_down(*vk)) {
-        return Err("bad_command: release Shift, Ctrl, Alt and Win before Freefall types".into());
+        return Err("bad_command: release Shift, Ctrl, Alt and Win before FreeFlow types".into());
     }
     Ok(())
 }
@@ -314,6 +320,33 @@ pub fn held_vks(held: &Held) -> Vec<u16> {
             _ => None,
         })
         .collect()
+}
+
+pub const ADMIN_WINDOW: &str = "bad_command: this window runs as administrator, and Windows lets no other program click or type in it. Ask the user to do this step, or use another app";
+
+/// Windows drops, without a word, what is sent to a window of a program that
+/// runs with more rights. `reaches` says whether input arrives at a point,
+/// `keys_reach` whether it arrives at the window in front.
+pub fn require_reachable(
+    events: &[PlannedEvent],
+    cursor: (f64, f64),
+    reaches: &dyn Fn(f64, f64) -> bool,
+    keys_reach: bool,
+) -> Result<(), String> {
+    let mut at = cursor;
+    for e in events {
+        match e {
+            PlannedEvent::MouseMove { x, y } => at = (*x, *y),
+            PlannedEvent::MouseDown { .. } | PlannedEvent::Scroll { .. } if !reaches(at.0, at.1) => {
+                return Err(ADMIN_WINDOW.into());
+            }
+            PlannedEvent::KeyDown { .. } | PlannedEvent::Unicode { .. } if !keys_reach => {
+                return Err(ADMIN_WINDOW.into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Private mode in drive: every point the pointer moves to, presses or
@@ -493,12 +526,14 @@ fn ups_for(prefix: &[Record]) -> Vec<Record> {
 /// presses exactly the keys it names.
 pub fn layout_vk(c: char, scan: i16) -> Result<u16, String> {
     if scan == -1 {
-        return Err(format!("key {c:?} is not on the target's keyboard layout"));
+        return Err(format!(
+            "bad_command: key {c:?} is not on this keyboard; use type \"{c}\""
+        ));
     }
     let [vk, shift] = (scan as u16).to_le_bytes();
     if shift & 0x07 != 0 {
         return Err(format!(
-            "key {c:?} needs a modifier on the target's keyboard layout; use type \"{c}\""
+            "bad_command: key {c:?} needs a modifier on this keyboard; use type \"{c}\""
         ));
     }
     Ok(vk as u16)
@@ -539,16 +574,17 @@ pub fn records_with(
                 flags: buttons(*button).1,
             }),
             PlannedEvent::Scroll { dx, dy } => {
-                // Positive wheel deltas scroll up or right; the value is a signed 16-bit count.
+                // Positive wheel deltas scroll up or right, ours down or right; the
+                // value is a signed 16-bit count.
                 // Checked: a huge or i64::MIN distance must be refused, not overflow.
                 let reach = dx
                     .checked_abs()
                     .zip(dy.checked_abs())
                     .and_then(|(a, b)| a.max(b).checked_mul(WHEEL_DELTA));
                 if !matches!(reach, Some(r) if r <= 32767) {
-                    return Err("scroll distance exceeds the Windows wheel range".into());
+                    return Err("bad_command: scroll distance exceeds the Windows wheel range".into());
                 }
-                for (flags, lines) in [(MOUSEEVENTF_WHEEL, *dy), (MOUSEEVENTF_HWHEEL, -*dx)] {
+                for (flags, lines) in [(MOUSEEVENTF_WHEEL, -*dy), (MOUSEEVENTF_HWHEEL, *dx)] {
                     if lines != 0 {
                         out.push(Record::Mouse {
                             dx: 0,
@@ -564,7 +600,7 @@ pub fn records_with(
                     Vk::Code(vk) => vk,
                     Vk::NeedsLayout(c) => match layout(c) {
                         Some(scan) => layout_vk(c, scan)?,
-                        None => return Err(format!("key {c:?} needs the target's keyboard layout")),
+                        None => return Err(format!("bad_command: key {c:?} is not on this keyboard")),
                     },
                 };
                 let mut flags = if is_extended(key) { KEYEVENTF_EXTENDEDKEY } else { 0 };
@@ -630,6 +666,23 @@ mod tests {
     }
 
     #[test]
+    fn nothing_goes_to_a_window_with_more_rights() {
+        let click = [
+            PlannedEvent::MouseMove { x: 5.0, y: 5.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+        ];
+        let left = |x: f64, _| x < 10.0;
+        assert!(require_reachable(&click, (50.0, 0.0), &left, false).is_ok());
+        assert_eq!(
+            require_reachable(&click[1..], (50.0, 0.0), &left, true),
+            Err(ADMIN_WINDOW.into())
+        );
+        let keys = [PlannedEvent::Unicode { text: "a".into() }];
+        assert!(require_reachable(&keys, (50.0, 0.0), &left, true).is_ok());
+        assert!(require_reachable(&keys, (50.0, 0.0), &left, false).is_err());
+    }
+
+    #[test]
     fn records_for_a_click_a_combo_text_and_scroll() {
         let screen = [0, 0, 1920, 1080];
         let ev = |e| vec![e];
@@ -675,13 +728,13 @@ mod tests {
                 Record::Mouse {
                     dx: 0,
                     dy: 0,
-                    data: -240,
+                    data: 240,
                     flags: MOUSEEVENTF_WHEEL
                 },
                 Record::Mouse {
                     dx: 0,
                     dy: 0,
-                    data: -120,
+                    data: 120,
                     flags: MOUSEEVENTF_HWHEEL
                 },
             ]
@@ -733,7 +786,7 @@ mod tests {
             modifier_guard(&|vk| vk == 0x41, &[]).is_ok(),
             "a letter is not a modifier"
         );
-        assert_eq!(EXTRA_INFO as i64, freefall_client_core::safety::EVENT_TAG);
+        assert_eq!(EXTRA_INFO as i64, freeflow_client_core::safety::EVENT_TAG);
     }
 
     #[test]
@@ -1029,7 +1082,7 @@ mod tests {
         // Notepad (1/3 at 2,000 chars). Every length up to MAX_TYPE_CHARS
         // keeps the full TYPE_GAP_MS pause. The brain sends Windows Drive at
         // most 1,000 characters in one line (dispatch.py), ~15 s of pauses.
-        use freefall_client_core::lines::MAX_TYPE_CHARS;
+        use freeflow_client_core::lines::MAX_TYPE_CHARS;
         let pause_list = |text: String| -> Vec<u64> {
             let (paced, gaps) = pace_typing(&[PlannedEvent::Unicode { text }]);
             paced

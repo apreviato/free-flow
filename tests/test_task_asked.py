@@ -4,9 +4,9 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from freefall.brain import RunResult
-from freefall.config import Config
-from freefall.server.session import Session
+from freeflow.brain import RunResult
+from freeflow.config import Config
+from freeflow.server.session import Session
 
 
 def test_asked_is_noted_not_an_error():
@@ -20,7 +20,9 @@ def test_asked_is_noted_not_an_error():
             return RunResult("asked", summary="What would you like me to continue?", turns=1)
 
         try:
-            await session.plan(SimpleNamespace(run=asks, cfg=SimpleNamespace(guide=False), said=[]), task)
+            await session.plan(
+                SimpleNamespace(run=asks, cfg=SimpleNamespace(guide=False), said=[], dictated=None), task
+            )
             assert not [c for c in session.emit.await_args_list if c.args == ("error",)]
             assert session.tasks.notes(task.id) == ["What would you like me to continue?"]
             assert session.describe(session.tasks.get(task.id))["state"] != "stopped"
